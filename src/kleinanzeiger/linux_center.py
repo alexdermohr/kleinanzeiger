@@ -111,10 +111,15 @@ class Center:
         if result.returncode == 0:
             return result.stdout.strip()
         # Real kdialog returns 1 for menu Escape/No and 2 for Escape in
-        # yes/no and message dialogs. A failed invocation can also return 1,
-        # but reports the error on stderr; never silently treat that as No.
-        if result.returncode in (1, 2) and not (result.stderr or "").strip():
-            return None
+        # yes/no and message dialogs. Qt may also emit a benign Wayland
+        # activation warning. Ignore only this exact warning, not arbitrary
+        # stderr or an invocation failure mixed with a warning.
+        if result.returncode in (1, 2):
+            diagnostics = {line.strip() for line in (result.stderr or "").splitlines()
+                           if line.strip()}
+            diagnostics.discard("qt.qpa.wayland: Wayland does not support QWindow::requestActivate()")
+            if not diagnostics:
+                return None
         raise OSError("dialog failed")
 
     def message(self, text: str):

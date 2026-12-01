@@ -29,6 +29,9 @@ class CenterTests(unittest.TestCase):
                 self.assertEqual(self.center.dialog("--inputbox", "$(touch nope); `false`"), expected)
                 self.assertFalse(run.call_args.kwargs["shell"])
                 self.assertEqual(run.call_args.args[0][-1], "$(touch nope); `false`")
+                self.assertTrue(run.call_args.kwargs.get("capture_output") or
+                                run.call_args.kwargs.get("stderr") == subprocess.PIPE)
+                self.assertTrue(run.call_args.kwargs.get("text"))
         # A real invalid KDialog option exits 1 with diagnostic stderr.
         # Genuine dialog failures must not be mistaken for user cancellation.
         for code, stderr in ((1, "kdialog: Unbekannte Option."),
@@ -37,6 +40,21 @@ class CenterTests(unittest.TestCase):
                     [], code, "", stderr)):
                 with self.assertRaisesRegex(OSError, "dialog failed"):
                     self.center.dialog("--msgbox", "test")
+
+    def test_dialog_known_benign_qt_warning_does_not_break_cancel(self):
+        warning = "qt.qpa.wayland: Wayland does not support QWindow::requestActivate()"
+        for code in (1, 2):
+            with self.subTest(code=code), patch.object(
+                    mod.subprocess, "run", return_value=subprocess.CompletedProcess(
+                        [], code, "", warning + "\n")):
+                self.assertIsNone(self.center.dialog("--yesno", "test"))
+            # Never hide a real or unknown error just because a benign warning is also present.
+            for diagnostic in ("kdialog: Unbekannte Option.", "qt: dialog failure"):
+                with self.subTest(code=code, diagnostic=diagnostic), patch.object(
+                        mod.subprocess, "run", return_value=subprocess.CompletedProcess(
+                            [], code, "", warning + "\n" + diagnostic + "\n")):
+                    with self.assertRaisesRegex(OSError, "dialog failed"):
+                        self.center.dialog("--yesno", "test")
 
     def test_single_instance_and_release(self):
         with mod.instance_lock(self.root) as first:
