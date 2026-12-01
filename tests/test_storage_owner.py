@@ -107,6 +107,44 @@ class StorageOwnerUnitTests(unittest.TestCase):
             self.make_service()
         self.assertFalse(self.sock.exists())
 
+    def test_sidecar_attestation_uses_one_inode_observation(self) -> None:
+        # A DELETE-mode SQLite journal can disappear immediately after lstat.
+        # The observed inode must still be validated, not looked up twice.
+        identity = _attested_database(self.database, os.geteuid())
+        journal = Path(str(self.database) + "-journal")
+        original_lstat = Path.lstat
+        for mode in (0o600, 0o644):
+            with self.subTest(mode=mode):
+                journal.write_bytes(b"temporary journal")
+                journal.chmod(mode)
+                calls = []
+                def disappearing_lstat(path, *args, **kwargs):
+                    info = original_lstat(path, *args, **kwargs)
+                    if path == journal:
+                        calls.append(path)
+                        journal.unlink()
+                    return info
+                with patch.object(Path, "lstat", disappearing_lstat):
+                    if mode == 0o600:
+                        self.assertEqual(_attested_database(
+                            self.database, os.geteuid()), identity)
+                    else:
+                        with self.assertRaises(StorageOwnerError):
+                            _attested_database(self.database, os.geteuid())
+                self.assertEqual(len(calls), 1)
+                self.assertFalse(journal.exists())
+
+    def test_sidecar_attestation_does_not_ignore_other_stat_errors(self) -> None:
+        journal = Path(str(self.database) + "-journal")
+        original_lstat = Path.lstat
+        def denied_lstat(path, *args, **kwargs):
+            if path == journal:
+                raise PermissionError("test permission denial")
+            return original_lstat(path, *args, **kwargs)
+        with patch.object(Path, "lstat", denied_lstat):
+            with self.assertRaises(StorageOwnerError):
+                _attested_database(self.database, os.geteuid())
+
     def test_root_uid_runtime_and_equal_uid_cannot_create_broker(self) -> None:
         for peer_uid in (0, os.geteuid()):
             with self.subTest(peer_uid=peer_uid), self.assertRaises(StorageOwnerError):

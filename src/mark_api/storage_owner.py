@@ -44,7 +44,7 @@ from .container_draft import container_draft_denied
 from .strict_json import strict_json_object
 from .fence_witness import (
     _canonical_json, _file_identity, _private_directory,
-    _strict_json, FenceWitnessError,
+    _strict_json, _validate_file_identity, FenceWitnessError,
 )
 from .storage import (SnapshotStore, WriteApiRequestClaim, WriteApiRequestRecord,
                       DashboardPendingWrite, _SYNC_ERROR_KINDS)
@@ -582,10 +582,10 @@ def _attested_database(path: Path, uid: int) -> tuple[int, int, int, int]:
         for ending in ("-wal", "-shm", "-journal"):
             sidecar = Path(str(path) + ending)
             try:
-                sidecar.lstat()
+                sidecar_info = sidecar.lstat()
             except FileNotFoundError:
                 continue
-            _file_identity(sidecar, uid)
+            _validate_file_identity(sidecar_info, uid)
         parent = path.parent.lstat()
     except (OSError, FenceWitnessError) as exc:
         raise StorageOwnerError("untrusted database inode or sidecar") from exc
