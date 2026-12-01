@@ -508,7 +508,11 @@ Bei Start prüft die Kontrollzentrale im Hintergrund auf offizielle neue Version
 Unter Updates lassen sich verfügbare Versionshinweise im Browser öffnen.
 Die Installation erfolgt nicht automatisch. Bei Netzfehlern bleibt der Betrieb erhalten.
 """
-CHANGES = """Kleinanzeiger 1.8.2 · KDE-Kontrollzentrale
+CHANGES = """Kleinanzeiger 1.8.3 · KDE-Kontrollzentrale
+Behoben: Gleichzeitige Storage-Owner-Anfragen scheitern nicht mehr
+fälschlich an einer kurzlebigen SQLite-Journal-Datei.
+
+Kleinanzeiger 1.8.2 · KDE-Kontrollzentrale
 Behoben: Escape schließt auch Ja/Nein- und Hinweisdialoge normal.
 Echte KDialog-Aufruffehler bleiben als Fehler erkennbar.
 Keine Änderungen an Daten oder Plattformfunktionen.

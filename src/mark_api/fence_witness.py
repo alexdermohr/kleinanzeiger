@@ -166,6 +166,11 @@ def _file_identity(path: Path, uid: int) -> os.stat_result:
         info = path.lstat()
     except OSError as exc:
         raise FenceWitnessError("ledger database is unavailable") from exc
+    return _validate_file_identity(info, uid)
+
+
+def _validate_file_identity(info: os.stat_result, uid: int) -> os.stat_result:
+    """Validate the observed inode without a second path lookup."""
     if (
         not stat.S_ISREG(info.st_mode)
         or info.st_uid != uid

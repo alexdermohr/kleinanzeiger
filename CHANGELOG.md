@@ -3,6 +3,12 @@
 Hier steht, was sich für Nutzerinnen und Nutzer mit jeder veröffentlichten Version ändert.
 Die wichtigsten Änderungen erscheinen bei einem verfügbaren Update direkt im Kontrollfenster.
 
+## [1.8.3] - 2026-12-01
+
+### Behoben
+
+- Gleichzeitige Storage-Owner-Anfragen scheitern nicht mehr fälschlich, wenn SQLite eine kurzlebige Journal-Datei zwischen Dateiprüfungen entfernt. Eigentümer-, Zugriffs- und Linkprüfungen bleiben unverändert wirksam.
+
 ## [1.8.2] - 2026-11-22
 
 ### Behoben

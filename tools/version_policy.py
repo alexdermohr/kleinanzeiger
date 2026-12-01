@@ -32,6 +32,9 @@ NUM = r"(?P<version>[0-9]+\.[0-9]+\.[0-9]+)"
 # Only real distribution references, not historical examples or pinned
 # dependency versions. Every pattern must match at least once.
 RELEASE_REFERENCES = {
+    "src/kleinanzeiger/linux_center.py": (
+        rf'CHANGES = """Kleinanzeiger {NUM} · KDE-Kontrollzentrale',
+    ),
     ".github/workflows/windows.yml": (
         rf"publish-windows-v{NUM}",
         rf"release_tag='v{NUM}'",
