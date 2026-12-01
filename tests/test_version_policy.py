@@ -85,6 +85,25 @@ class VersionPolicyTests(unittest.TestCase):
                 check_references(copy, canonical_version(copy))
 
 
+    def test_kde_changes_header_is_a_release_reference(self):
+        root = Path(__file__).resolve().parents[1]
+        name = "src/kleinanzeiger/linux_center.py"
+        self.assertIn(name, RELEASE_REFERENCES)
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp)
+            for filename in ("pyproject.toml", *RELEASE_REFERENCES):
+                target = copy / filename
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes((root / filename).read_bytes())
+            source = copy / name
+            current = ".".join(map(str, canonical_version(copy)))
+            original = source.read_text(encoding="utf-8")
+            old = f'CHANGES = """Kleinanzeiger {current} · KDE-Kontrollzentrale'
+            self.assertEqual(original.count(old), 1)
+            source.write_text(original.replace(old, 'CHANGES = """Kleinanzeiger 9.9.9 · KDE-Kontrollzentrale'), encoding="utf-8")
+            with self.assertRaisesRegex(VersionPolicyError, "linux_center.py"):
+                check_references(copy, canonical_version(copy))
+
     def test_bump_updates_packaged_versions_without_manual_edits(self):
         root = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as tmp:
@@ -168,8 +187,9 @@ class VersionPolicyTests(unittest.TestCase):
             git("tag", "v" + ".".join(map(str, version)))
 
             linux = copy / "src/kleinanzeiger/linux_center.py"
-            linux.parent.mkdir(parents=True)
-            linux.write_text("def main():\n    return 0\n", encoding="utf-8")
+            linux.parent.mkdir(parents=True, exist_ok=True)
+            with linux.open("a", encoding="utf-8") as handle:
+                handle.write("\n# Simulated Linux-only frontend change\n")
             pyproject = copy / "pyproject.toml"
             original = pyproject.read_text(encoding="utf-8")
             target = 'kleinanzeiger = "kleinanzeiger.cli:launcher"\n'
