@@ -110,8 +110,16 @@ class Center:
         )
         if result.returncode == 0:
             return result.stdout.strip()
-        if result.returncode == 1:  # Cancel / No / window close
-            return None
+        # Real kdialog returns 1 for menu Escape/No and 2 for Escape in
+        # yes/no and message dialogs. Qt may also emit a benign Wayland
+        # activation warning. Ignore only this exact warning, not arbitrary
+        # stderr or an invocation failure mixed with a warning.
+        if result.returncode in (1, 2):
+            diagnostics = {line.strip() for line in (result.stderr or "").splitlines()
+                           if line.strip()}
+            diagnostics.discard("qt.qpa.wayland: Wayland does not support QWindow::requestActivate()")
+            if not diagnostics:
+                return None
         raise OSError("dialog failed")
 
     def message(self, text: str):
@@ -500,7 +508,11 @@ Bei Start prüft die Kontrollzentrale im Hintergrund auf offizielle neue Version
 Unter Updates lassen sich verfügbare Versionshinweise im Browser öffnen.
 Die Installation erfolgt nicht automatisch. Bei Netzfehlern bleibt der Betrieb erhalten.
 """
-CHANGES = """Kleinanzeiger 1.8.1 · KDE-Kontrollzentrale
+CHANGES = """Kleinanzeiger 1.8.2 · KDE-Kontrollzentrale
+Behoben: Escape schließt auch Ja/Nein- und Hinweisdialoge normal.
+Echte KDialog-Aufruffehler bleiben als Fehler erkennbar.
+Keine Änderungen an Daten oder Plattformfunktionen.
+
 Behoben: Ein zu früher Timerlauf nach einem Neustart wird wegen der
 fortgeltenden 30-Minuten-Abrufsperre als übersprungen gemeldet,
 nicht mehr als fehlgeschlagener Dienst. Keine neuen HTTP-Abfragen,
