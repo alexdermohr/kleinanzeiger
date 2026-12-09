@@ -3,6 +3,12 @@
 Hier steht, was sich für Nutzerinnen und Nutzer mit jeder veröffentlichten Version ändert.
 Die wichtigsten Änderungen erscheinen bei einem verfügbaren Update direkt im Kontrollfenster.
 
+## [1.9.1] - 2026-12-09
+
+### Behoben
+
+- Öffentliche Produktsuche: Eine ausdrückliche Nulltreffermeldung im erwarteten Suchbereich wird als erfolgreicher leerer Suchlauf erfasst. Unbekannte Seiten, Sperrseiten und widersprüchliche Treffer bleiben Fehler; der letzte gute Bericht und die Historie werden bei solchen Fehlern nicht überschrieben. Nach einem leeren Erstlauf werden neue passende Angebote regulär gemeldet.
+
 ## [1.9.0] - 2026-12-09
 
 ### Neu

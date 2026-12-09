@@ -145,6 +145,79 @@ class PublicProductTests(unittest.TestCase):
         with self.assertRaises(DealInputError):
             parse_search_html(page(card('1234567')), review_missing_color=True, product_query='Blu-ray')
 
+
+    @staticmethod
+    def empty_page(content="<p>Es wurden leider keine Ergebnisse gefunden.</p>"):
+        # Synthetic reduction of the public search layout and documented German
+        # empty-state message. No captured seller or user information.
+        return ('<html><body id="srchrslt"><main id="srchrslt-content">'
+                '<div id="srchrslt-results">' + content +
+                '</div></main></body></html>')
+
+    def test_explicit_empty_product_page_is_successful_and_not_a_false_market_event(self):
+        profile = self.manager.create_public('LG BP55EB40', exact_model=True)
+        self.manager.set_price_target(profile, 'profile:MAX', '80')
+        empty = self.empty_page()
+        with patch('mark_api.bargain_radar.shutil.which', return_value='/mock/notify-send'), \
+             patch('mark_api.bargain_radar.subprocess.run') as notifier:
+            baseline = run_public(profile, fetcher=lambda _: empty)
+            self.assertTrue(baseline['public_search']['explicit_empty_result'])
+            self.assertEqual((baseline['known_candidate_count'], baseline['candidate_events']), (0, 0))
+            self.assertEqual(json.loads((profile.parent / 'angebote.json').read_text()), [])
+            self.assertIn('meldet ausdrücklich keine Ergebnisse', (profile.parent / 'bericht.html').read_text())
+            notifier.assert_not_called()
+            listing = page(card('1234567', 'LG BP55EB40 Blu-ray Brenner', '70 €'))
+            arrived = run_public(profile, fetcher=lambda _: listing)
+            self.assertEqual((arrived['new'], arrived['personal_price_hits']), (1, 1))
+            notifier.assert_called_once()
+            empty_again = run_public(profile, fetcher=lambda _: empty)
+            self.assertEqual(empty_again['known_candidates'], [])
+            self.assertEqual(empty_again['candidate_events'], 0)
+            reappeared = run_public(profile, fetcher=lambda _: listing)
+            self.assertEqual(reappeared['known_candidate_count'], 1)
+            self.assertEqual(reappeared['candidate_events'], 0)
+            notifier.assert_called_once()
+
+    def test_empty_list_requires_explicit_scoped_notice(self):
+        rows, stats = parse_search_html(
+            self.empty_page('<p>Es wurden leider keine Ergebnisse gefunden.</p>'
+                            '<ul id="srchrslt-adtable"></ul>'),
+            product_query='LG BP55EB40')
+        self.assertEqual(rows, [])
+        self.assertTrue(stats['explicit_empty_result'])
+        invalid = [
+            '<html>Es wurden leider keine Ergebnisse gefunden.</html>',
+            self.empty_page('<script>Es wurden leider keine Ergebnisse gefunden.</script>'),
+            self.empty_page('<template>Es wurden leider keine Ergebnisse gefunden.</template>'),
+            self.empty_page('<div hidden>Es wurden leider keine Ergebnisse gefunden.</div>'),
+            self.empty_page('<p style="display: none">Es wurden leider keine Ergebnisse gefunden.</p>'),
+            self.empty_page('<span aria-hidden="true">Es wurden leider keine Ergebnisse gefunden.</span>'),
+            self.empty_page('<article>Es wurden leider keine Ergebnisse gefunden.</article>'),
+            self.empty_page('<div title="Es wurden leider keine Ergebnisse gefunden."></div>'),
+            self.empty_page('<p>Bitte anmelden</p>'),
+            self.empty_page('<ul id="srchrslt-adtable"></ul>'),
+            self.empty_page().replace('</main>', ''),
+            self.empty_page('<p>Es wurden leider keine Ergebnisse gefunden.</p>' +
+                            card('1234567', 'LG BP55EB40', '70 €')),
+        ]
+        for body in invalid:
+            with self.subTest(body=body):
+                with self.assertRaises(DealInputError):
+                    parse_search_html(body, product_query='LG BP55EB40')
+        # The preexisting SACD semantics are unchanged.
+        with self.assertRaises(DealInputError):
+            parse_search_html(self.empty_page(), review_missing_color=True)
+
+    def test_invalid_empty_lookalike_does_not_replace_good_history(self):
+        profile = self.manager.create_public('LG BP55EB40', exact_model=True)
+        run_public(profile, fetcher=lambda _: page(card('1234567', 'LG BP55EB40', '70 €')))
+        filenames = ('angebote.json', 'bericht.json', 'bericht.html', 'history.sqlite')
+        before = {name: (profile.parent / name).read_bytes() for name in filenames}
+        with self.assertRaises(DealInputError):
+            run_public(profile, fetcher=lambda _: self.empty_page(
+                '<script>Es wurden leider keine Ergebnisse gefunden.</script>'))
+        self.assertEqual(before, {name: (profile.parent / name).read_bytes() for name in filenames})
+
     def test_gui_creates_profile_without_activating_on_cancel(self):
         from kleinanzeiger.linux_center import Center
         center = Center('/usr/bin/kdialog', db=self.profile.parent / 'not-a-db')

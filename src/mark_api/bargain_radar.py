@@ -456,6 +456,8 @@ def run(config_path: Path, *, color_review: list[dict] | None = None,
                        f"der letzten beobachteten Ergebnisseite; {len(events)} Ereignisse, "
                        f"{result['personal_price_hits']} innerhalb eigener Angebotspreisziele. "
                        "Keine vollständige Marktübersicht, aktuelle Verfügbarkeit und Produktmerkmale prüfen. "
+                       + ("Die Suchseite meldet ausdrücklich keine Ergebnisse. "
+                          if public_search.get("explicit_empty_result") else "")
                        + ("Erster erfolgreicher Abruf: nur Bestandsaufnahme, kein Alarm."
                           if first_public_baseline else "Nur echte neue Preisversionen oder Zielereignisse.")
                        + "</p>")

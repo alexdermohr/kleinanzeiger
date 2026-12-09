@@ -539,8 +539,9 @@ Bei Start prüft die Kontrollzentrale im Hintergrund auf offizielle neue Version
 Unter Updates lassen sich verfügbare Versionshinweise im Browser öffnen.
 Die Installation erfolgt nicht automatisch. Bei Netzfehlern bleibt der Betrieb erhalten.
 """
-CHANGES = """Kleinanzeiger 1.9.0 · KDE-Kontrollzentrale
-Neu: Beliebige Produkte direkt suchen und mit persönlichen Preiszielen beobachten.
+CHANGES = """Kleinanzeiger 1.9.1 · KDE-Kontrollzentrale
+Behoben: Explizite Nulltreffer öffentlicher Produktsuchen werden als erfolgreiche leere Suchläufe erfasst.
+Beliebige Produkte direkt suchen und mit persönlichen Preiszielen beobachten.
 Behoben: Gleichzeitige Storage-Owner-Anfragen scheitern nicht mehr
 fälschlich an einer kurzlebigen SQLite-Journal-Datei.
 
