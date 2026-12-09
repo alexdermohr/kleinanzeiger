@@ -3,6 +3,14 @@
 Hier steht, was sich für Nutzerinnen und Nutzer mit jeder veröffentlichten Version ändert.
 Die wichtigsten Änderungen erscheinen bei einem verfügbaren Update direkt im Kontrollfenster.
 
+## [1.9.0] - 2026-12-09
+
+### Neu
+
+- Linux/KDE: beliebige öffentliche Produktsuchbegriffe oder ein exaktes Modell direkt suchen und mit dem bestehenden Schnäppchenradar beobachten. Aktuelle Festpreisangebote, neue Inserate, Preisänderungen und optional persönliche Angebotspreisziele erscheinen im Bericht. Eine freie Suche behauptet keinen Rabatt aus unterschiedlichen Modellen; ein ausdrücklich exaktes Modell nutzt den vorhandenen konservativen Angebotsvergleich.
+- Produktprofile teilen sich einen öffentlichen Abruf pro 30 Minuten. Die bestehende spezialisierte SACD-Suche, ihre Rotation, Farbprüfung, Profile und Historie bleiben getrennt erhalten. Erster erfolgreicher Abruf je Produktprofil ist eine stille Bestandsaufnahme; Fehler und unklare Seitenlayouts überschreiben den letzten guten Bericht nicht.
+- Preisziele können ohne neues Profil gesetzt oder entfernt werden. KDE und CLI nutzen dieselbe Radar-Historie und dieselben Benachrichtigungs- und systemd-Pfade.
+
 ## [1.8.3] - 2026-12-01
 
 ### Behoben

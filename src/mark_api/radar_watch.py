@@ -86,6 +86,26 @@ class RadarWatch:
                       search_url=SEARCH_URL)
         return self._create(LABEL + ' (direkte Suche)', config, 'public:' + CATEGORY)
 
+    def public_config(self, query: str, *, exact_model: bool = False) -> dict:
+        from .bargain_hunter import search_url, _tokens
+        query = self.model(query)
+        if len(query) > 160 or type(exact_model) is not bool:
+            raise ValueError('Öffentlicher Suchbegriff: höchstens 160 Zeichen.')
+        if exact_model and not 1 <= len(_tokens(query)) <= 16:
+            raise ValueError('Exakter Modellvergleich benötigt höchstens 16 Modellmerkmale.')
+        return dict(self.config(query), input_type='public', input='angebote.json',
+                    public_match='model' if exact_model else 'query',
+                    search_url=search_url(query))
+
+    def create_public(self, query: str, *, exact_model: bool = False) -> Path:
+        config = self.public_config(query, exact_model=exact_model)
+        return self._create(config['model'], config, self.public_identity(config))
+
+    @staticmethod
+    def public_identity(config: dict) -> str:
+        return 'public-product:' + json.dumps(
+            [config['model'], config['public_match']], ensure_ascii=False)
+
     def create(self, model: str) -> Path:
         model = self.model(model)
         return self._create(model, self.config(model), model)
@@ -120,7 +140,12 @@ class RadarWatch:
             raise ValueError('Kein eingerichtetes Radar-Profil.')
         identity = self.model(config['model'])
         expected = self.config(config['model'])
-        if 'category' in config:
+        if 'public_match' in config:
+            if config['public_match'] not in ('query', 'model'):
+                raise ValueError('Unbekannter öffentlicher Suchmodus.')
+            expected = self.public_config(config['model'], exact_model=config['public_match'] == 'model')
+            identity = self.public_identity(expected)
+        elif 'category' in config:
             from .silver_sacd import LABEL, CATEGORY, SEARCH_URL
             public_mode = config.get('input_type') == 'public'
             identity = ('public:' if public_mode else 'category:') + CATEGORY
@@ -157,11 +182,19 @@ class RadarWatch:
             raise ValueError('Persönlicher Maximalpreis muss zwischen 0,01 und 100000 EUR liegen.')
         return f'{amount:.2f}'
 
+    def _target_key(self, config: dict, value: str) -> str:
+        if config.get('public_match') in ('query', 'model'):
+            if value != 'profile:MAX':
+                raise ValueError('Öffentliches Produktprofil benötigt den Preiszielschlüssel profile:MAX.')
+            return value
+        return self._price_target_key(value)
+
     def price_targets(self, profile: Path) -> dict[str, str]:
         from .silver_sacd import CATEGORY
         config = self.load(profile)
-        if config.get('input_type') != 'public' or config.get('category') != CATEGORY:
-            raise ValueError('Persönliche Preisziele nur für direkte öffentliche SACD-Profile.')
+        if config.get('input_type') != 'public' or not (
+                config.get('category') == CATEGORY or config.get('public_match') in ('query', 'model')):
+            raise ValueError('Persönliche Preisziele nur für direkte öffentliche Suchprofile.')
         path = profile.parent / 'preisziele.json'
         if not path.exists() and not path.is_symlink():
             return {}
@@ -178,7 +211,7 @@ class RadarWatch:
             raise ValueError('Ungültige Preisziel-Datei; bestehende Werte bleiben unverändert.')
         verified = {}
         for key, value in payload['targets'].items():
-            self._price_target_key(key)
+            self._target_key(config, key)
             canonical = self._price_target_value(value)
             if value != canonical:
                 raise ValueError('Preisziel-Datei muss kanonische EUR-Werte enthalten.')
@@ -187,9 +220,11 @@ class RadarWatch:
 
     def set_price_target(self, profile: Path, model_key: str, maximum_eur: str | None) -> dict[str, str]:
         from .silver_sacd import CATEGORY
-        if self.load(profile).get('input_type') != 'public' or self.load(profile).get('category') != CATEGORY:
-            raise ValueError('Persönliche Preisziele nur für die direkte SACD-Suche.')
-        key = self._price_target_key(model_key)
+        config = self.load(profile)
+        if config.get('input_type') != 'public' or not (
+                config.get('category') == CATEGORY or config.get('public_match') in ('query', 'model')):
+            raise ValueError('Persönliche Preisziele nur für direkte öffentliche Suchprofile.')
+        key = self._target_key(config, model_key)
         targets = self.price_targets(profile)
         if maximum_eur is None:
             targets.pop(key, None)
@@ -223,7 +258,10 @@ class RadarWatch:
 
     def price_target_models(self, profile: Path) -> dict[str, str]:
         from .silver_sacd import CATEGORY
-        if self.load(profile).get('category') != CATEGORY or self.load(profile).get('input_type') != 'public':
+        config = self.load(profile)
+        if config.get('input_type') == 'public' and config.get('public_match') in ('query', 'model'):
+            return {'profile:MAX': config['model'] + ' · persönlicher Angebotspreis'}
+        if config.get('category') != CATEGORY or config.get('input_type') != 'public':
             raise ValueError('Preisziel-Modelle benötigen ein öffentliches SACD-Profil.')
         report = profile.parent / 'bericht.json'
         if not report.exists() or report.is_symlink():
@@ -325,6 +363,8 @@ class RadarWatch:
                      'Lokale EML-Dateien vorhanden; automatische Herkunft nicht nachgewiesen.']
         if config.get('category'):
             lines.append(f'SACD-Kandidatenbericht: {profile.parent / "bericht.html"}')
+        elif config.get('public_match'):
+            lines.append(f'Produktbericht: {profile.parent / "bericht.html"}')
         history = profile.parent / 'history.sqlite'
         if not history.exists():
             missing = ('Noch kein erfolgreicher Seitenabruf.' if config.get('input_type') == 'public'
@@ -399,18 +439,21 @@ class RadarWatch:
         return '\n'.join(lines)
 
     def unit_content(self, profile: Path) -> dict[str, str]:
-        self.load(profile)
+        config = self.load(profile)
         name = 'kleinanzeiger-radar-' + profile.parent.name
         # ExecStart's executable is not subject to dollar expansion; arguments are.
         command = quoted(sys.executable) + ' ' + ' '.join(quoted(s, command=True) for s in
                            ('-I', '-m', 'mark_api.bargain_hunter_cli', '--radar', str(profile)))
-        if self.load(profile).get('input_type') == 'public':
+        if config.get('input_type') == 'public':
             command = quoted(sys.executable) + ' ' + ' '.join(quoted(s, command=True) for s in
                                    ('-I', '-m', 'mark_api.public_sacd', '--profile', str(profile)))
-            return {name + '.timer': '[Unit]\nDescription=Kleinanzeiger öffentliche SACD-Suche\n[Timer]\n'
-                    'OnBootSec=3min\nOnUnitActiveSec=30min\nRandomizedDelaySec=2min\n'
+            description = ('Kleinanzeiger öffentliche Produktsuche' if config.get('public_match')
+                           else 'Kleinanzeiger öffentliche SACD-Suche')
+            jitter = '15min' if config.get('public_match') else '2min'
+            return {name + '.timer': f'[Unit]\nDescription={description}\n[Timer]\n'
+                    f'OnBootSec=3min\nOnUnitActiveSec=30min\nRandomizedDelaySec={jitter}\n'
                     f'Unit={name}.service\n[Install]\nWantedBy=timers.target\n',
-                    name + '.service': '[Unit]\nDescription=Kleinanzeiger öffentliche SACD-Suche\n'
+                    name + '.service': f'[Unit]\nDescription={description}\n'
                     '[Service]\nType=oneshot\nUMask=0077\nStandardOutput=journal\nStandardError=journal\n'
                     'Environment="PATH=%h/.nix-profile/bin:/run/current-system/sw/bin:/usr/bin:/bin"\n'
                     f'ExecStart={command}\n'}
@@ -526,6 +569,16 @@ def main(argv=None) -> int:
     commands.add_parser('create').add_argument('model')
     commands.add_parser('create-silver-sacd')
     commands.add_parser('create-public-sacd')
+    product = commands.add_parser('create-public', help='Öffentliches Produktprofil einrichten')
+    product.add_argument('query')
+    product.add_argument('--exact-model', action='store_true',
+                         help='Nur für eine eindeutige Modellbezeichnung: Vergleich desselben Modells')
+    product.add_argument('--maximum-eur', help='Optionales persönliches Angebotspreislimit')
+    target = commands.add_parser('set-public-maximum', help='Produktpreisziel setzen oder mit --clear entfernen')
+    target.add_argument('profile', type=Path)
+    value = target.add_mutually_exclusive_group(required=True)
+    value.add_argument('--maximum-eur')
+    value.add_argument('--clear', action='store_true')
     commands.add_parser('run-public').add_argument('profile', type=Path)
     delivery = commands.add_parser('deliver')
     delivery.add_argument('profile', type=Path)
@@ -539,10 +592,27 @@ def main(argv=None) -> int:
             print(manager.create_category())
         elif args.action == 'create-public-sacd':
             print(manager.create_public_category())
+        elif args.action == 'create-public':
+            if args.maximum_eur is not None:
+                manager._price_target_value(args.maximum_eur)
+            profile = manager.create_public(args.query, exact_model=args.exact_model)
+            if args.maximum_eur is not None:
+                manager.set_price_target(profile, 'profile:MAX', args.maximum_eur)
+            print(profile)
+        elif args.action == 'set-public-maximum':
+            if manager.load(args.profile.absolute()).get('public_match') not in ('query', 'model'):
+                raise ValueError('Dieser Befehl benötigt ein öffentliches Produktprofil.')
+            print(json.dumps(manager.set_price_target(args.profile.absolute(), 'profile:MAX',
+                                                     args.maximum_eur), ensure_ascii=False))
         elif args.action == 'run-public':
             from .public_sacd import run_public
-            result = run_public(args.profile)
-            print(json.dumps({key: result[key] for key in ('candidate_events', 'known_candidate_count', 'price_changes')}, ensure_ascii=False))
+            from .public_sacd import PublicFetchDeferred
+            try:
+                result = run_public(args.profile)
+            except PublicFetchDeferred:
+                print(json.dumps({'status': 'skipped', 'reason': 'cooldown'}))
+                return 0
+            print(json.dumps({key: result[key] for key in ('candidate_events', 'known_candidate_count', 'price_changes', 'public_search')}, ensure_ascii=False))
         elif args.action == 'create':
             print(manager.create(args.model))
         elif args.action == 'deliver':
