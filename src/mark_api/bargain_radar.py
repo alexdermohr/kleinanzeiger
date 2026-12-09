@@ -101,6 +101,19 @@ def recent_color_review(db: sqlite3.Connection, incoming: list[dict],
     )), newly_retired)
 
 
+def product_query_rows(offers) -> list[dict]:
+    """A search result is not proof of product identity or comparability."""
+    return [dict(id=o.uid, title=o.title, url=o.url, source=o.source,
+                 observed_at=o.observed_at, price_eur=str(o.price_eur),
+                 shipping_eur=None, comparison_price_eur=str(o.price_eur),
+                 peer_median_eur=None, peer_count=0, discount_pct=None,
+                 classification='nicht bewertbar',
+                 reason='Freie Produktsuche: kein Vergleich verschiedener Modelle.',
+                 notes=['Suchtreffer, Produktidentität, Zustand und Funktion selbst prüfen.',
+                        'Versandkosten nicht belegt; nur Angebotspreis, kein Verkaufspreis.'])
+            for o in offers]
+
+
 def run(config_path: Path, *, color_review: list[dict] | None = None,
         public_search: dict | None = None,
         public_seen_ids: set[str] | None = None) -> dict:
@@ -131,10 +144,16 @@ def run(config_path: Path, *, color_review: list[dict] | None = None,
         raise DealInputError('Unbekannter input_type')
     mail_mode = config.get('input_type') == 'eml'
     public_mode = config.get('input_type') == 'public'
+    product_mode = config.get('public_match')
+    product = public_mode and product_mode in ('query', 'model') and not category
+    if 'public_match' in config and not product:
+        raise DealInputError('Ungültiger öffentlicher Suchmodus')
+    if product and public_search is None:
+        raise DealInputError('Öffentliches Produktprofil mit run-public abrufen; kein Radar-Replay alter Ergebnisse')
     # A separate private file preserves the immutable identity of existing
     # public profiles; manual price limits never become market-price evidence.
     targets = {}
-    if category and public_mode:
+    if public_mode and (category or product):
         from .radar_watch import RadarWatch
         targets = RadarWatch(config_path.parent.parent).price_targets(config_path)
     color_review = color_review or []
@@ -192,7 +211,7 @@ def run(config_path: Path, *, color_review: list[dict] | None = None,
                 raise DealInputError('Zu viele Inserate im Eingang')
     min_peers = config.get('min_peers', 4)
     threshold = Decimal(str(config.get('discount_pct', 30))) / 100
-    if not category:
+    if not category and product_mode != 'query':
         assess_offers([], model, min_peers=min_peers, discount_threshold=threshold)
     # Existing databases must carry our identity before any schema mutation.
     try:
@@ -215,6 +234,8 @@ def run(config_path: Path, *, color_review: list[dict] | None = None,
         profile = json.dumps([model, config.get('min_peers', 4), str(config.get('discount_pct', 30))])
         if category:
             profile = json.dumps(['category', category, model])
+        elif product:
+            profile = json.dumps(['public-product', product_mode, model])
         previous_profile = db.execute('SELECT profile FROM radar_profile').fetchone()
         if previous_profile and previous_profile[0] != profile:
             raise DealInputError('Geändertes Modell/Bewertungsprofil benötigt eigene Historie')
@@ -222,10 +243,10 @@ def run(config_path: Path, *, color_review: list[dict] | None = None,
             db.execute('INSERT INTO radar_profile VALUES (?)', (profile,))
         db.execute('CREATE TABLE IF NOT EXISTS radar_current (id TEXT PRIMARY KEY, payload TEXT NOT NULL)')
         db.execute('CREATE TABLE IF NOT EXISTS radar_runs (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)')
-        if public_mode and category:
+        if public_mode and (category or product):
             db.execute('CREATE TABLE IF NOT EXISTS radar_target_alerted ('
                        'id TEXT PRIMARY KEY, price_version TEXT NOT NULL)')
-        if mail_mode or category:
+        if mail_mode or category or product:
             # Later exact-model peers can make an existing SACD offer assessable.
             # Persist the last alerted asking-price version,
             # not a speculative estimate or a repeated arrival timestamp.
@@ -235,7 +256,11 @@ def run(config_path: Path, *, color_review: list[dict] | None = None,
         current_offers = []
         for uid, offer in offers.items():
             # Profile-isolated history: unrelated or defective listings must not consume IDs.
-            if (rejection(offer.title) if category else not matches_model(offer.title, model)) or _DAMAGED.search(offer.condition):
+            rejected = (rejection(offer.title) if category else
+                        _DAMAGED.search(offer.title) if product_mode == 'query' else
+                        not matches_model(offer.title, model))
+            if rejected or _DAMAGED.search(offer.condition):
+
                 continue
             current = json.loads(json.dumps(asdict(offer), default=str))
             payload = json.dumps(current, sort_keys=True)
@@ -260,7 +285,7 @@ def run(config_path: Path, *, color_review: list[dict] | None = None,
         # A failed first report can leave a valid empty database file behind.
         # Only *committed* radar_runs prove that a public baseline ever completed.
         # Do not mistake its next retry for new market listings.
-        first_public_baseline = bool(category and public_mode and db.execute(
+        first_public_baseline = bool((category or product) and public_mode and db.execute(
                 'SELECT 1 FROM radar_runs LIMIT 1'
         ).fetchone() is None)
         if first_public_baseline:
@@ -276,9 +301,24 @@ def run(config_path: Path, *, color_review: list[dict] | None = None,
                     known.append(offer)
             known_candidates = assess(known, price_targets=targets)
             evaluated = known_candidates
+        elif product_mode == 'query':
+            evaluated = product_query_rows(current_offers)
         else:
             evaluated = assess_offers(current_offers, model, min_peers=min_peers,
                                       discount_threshold=threshold)
+        if product:
+            target = targets.get('profile:MAX')
+            for item in evaluated:
+                item['personal_price_target_eur'] = target
+                item['personal_price_met'] = (target is not None and
+                    Decimal(item['price_eur']) <= Decimal(target))
+                if target is not None:
+                    item['notes'].append(
+                        f"Persönliches Angebotspreisziel {target} EUR: " +
+                        ('erreicht' if item['personal_price_met'] else 'nicht erreicht') +
+                        '; kein Nachweis eines Marktrabattes, Versand nicht eingerechnet.')
+            known_candidates = sorted(evaluated, key=lambda item: (
+                Decimal(item['price_eur']), item['id']))
         if public_mode and category:
             # A newly seen listing that no longer qualifies for photo
             # review (e.g. explicitly black) supersedes its older snapshot.
@@ -294,7 +334,7 @@ def run(config_path: Path, *, color_review: list[dict] | None = None,
             change = changed.get(uid)
             cheap = item['classification'] == 'auffällig günstig'
             should_alert = False
-            if (mail_mode or category) and cheap:
+            if (mail_mode or category or product) and cheap:
                 if category:
                     price_version = json.dumps([item['price_eur'], item['shipping_eur']], ensure_ascii=False)
                 else:
@@ -309,7 +349,7 @@ def run(config_path: Path, *, color_review: list[dict] | None = None,
                     should_alert = True
                     db.execute('INSERT OR REPLACE INTO radar_alerted VALUES (?, ?)',
                                (uid, price_version))
-            target_hit = bool(public_mode and category and item.get('personal_price_met'))
+            target_hit = bool(public_mode and (category or product) and item.get('personal_price_met'))
             target_alert = False
             if target_hit:
                 # This is a user budget signal, NOT a claimed market discount.
@@ -357,6 +397,12 @@ def run(config_path: Path, *, color_review: list[dict] | None = None,
                           color_review_retired_ids=color_review_retired_ids if public_mode else [])
             if public_mode and public_search is not None:
                 result['public_search'] = public_search
+        elif product:
+            result.update(reference_type='public_' + product_mode + '_asking_prices',
+                          candidate_events=len(events), known_candidates=known_candidates,
+                          known_candidate_count=len(known_candidates), public_search=public_search,
+                          personal_price_targets=len(targets),
+                          personal_price_hits=sum(bool(event.get('personal_price_met')) for event in events))
         db.execute('INSERT INTO radar_runs(payload) VALUES (?)',
                    (json.dumps(result, ensure_ascii=False),))
         # Successful run results remain available in the isolated history.
@@ -395,18 +441,40 @@ def run(config_path: Path, *, color_review: list[dict] | None = None,
                        + ('Öffentliche Suchseite; erster Abruf ist nur eine Bestandsaufnahme.' if public_mode and created else
                           'Öffentliche Suchseite; kein vollständiger Marktüberblick.' if public_mode else
                           'Nur lokale EML-Eingänge.') + '</p>')
+        elif product:
+            event_by_id = {event['id']: event for event in events}
+            display = []
+            for item in known_candidates:
+                notes = list(item['notes'])
+                event = event_by_id.get(item['id'])
+                if event is not None:
+                    notes.insert(0, f"Radar: {event['event']}; vorheriger Angebotspreis "
+                                    f"{event['previous_price_eur'] or 'unbekannt'} EUR.")
+                display.append(dict(item, notes=notes))
+            page = render_report(model, display, generated_at=generated)
+            summary = (f"<p>Öffentliche Produktsuche: {len(known_candidates)} Festpreisangebote "
+                       f"der letzten beobachteten Ergebnisseite; {len(events)} Ereignisse, "
+                       f"{result['personal_price_hits']} innerhalb eigener Angebotspreisziele. "
+                       "Keine vollständige Marktübersicht, aktuelle Verfügbarkeit und Produktmerkmale prüfen. "
+                       + ("Erster erfolgreicher Abruf: nur Bestandsaufnahme, kein Alarm."
+                          if first_public_baseline else "Nur echte neue Preisversionen oder Zielereignisse.")
+                       + "</p>")
         if diagnostics:
             page = page.replace('</main>', '<section class="info"><h2>Importdiagnostik</h2><pre>' +
                 html.escape(json.dumps(diagnostics, ensure_ascii=False, indent=2)) + '</pre></section></main>')
         page = page.replace('<section class="info">', '<section class="info">' + summary, 1)
-        if not events and not category:
+        if not events and not category and not product:
             page = page.replace('Keine Angebote passen eindeutig auf das gesuchte Modell. Modellbezeichnung oder Eingabedaten prüfen.',
                                 'Keine neuen bewertbaren Inserate oder Preisänderungen für dieses Modell.')
         if json_report:
             atomic_report(json_report, json.dumps(result, ensure_ascii=False, indent=2))
         atomic_report(report, page)
     # History commits before delivery: no repeat spam; a crash can lose delivery.
-    if (mail_mode or public_mode) and config.get('notify', False) and (result.get('candidate_events', 0) if category else result['hits']):
+    notify_count = (result.get('candidate_events', 0) if category else
+                    (result['hits'] + result.get('personal_price_hits', 0)
+                     if product and targets else result.get('candidate_events', 0)
+                     if product else result['hits']))
+    if (mail_mode or public_mode) and config.get('notify', False) and notify_count:
         executable = shutil.which('notify-send')
         if executable:
             try:
@@ -416,7 +484,11 @@ def run(config_path: Path, *, color_review: list[dict] | None = None,
                      f"{result['personal_price_hits']} innerhalb eigener Modellpreisziele. Bericht: {report}"
                      if category and public_mode else
                      f"{result['candidate_events']} neue passende silberne SACD-Player / Preisänderungen. Bericht: {report}"
-                     if category else f"{result['hits']} neue auffällig günstige Inserate. Bericht: {report}")],
+                     if category else
+                     f"{result['candidate_events']} Produktereignisse; "
+                     f"{result['personal_price_hits']} unter persönlichem Angebotspreisziel, "
+                     f"{result['hits']} nach Modellvergleich auffällig günstig. Bericht: {report}"
+                     if product else f"{result['hits']} neue auffällig günstige Inserate. Bericht: {report}")],
                     check=True, timeout=10, capture_output=True)
             except (OSError, subprocess.SubprocessError):
                 pass  # Reports/history remain authoritative, never retry delivery.

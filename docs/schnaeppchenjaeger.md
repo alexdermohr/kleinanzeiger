@@ -1,4 +1,27 @@
-# Schnäppchenjäger – automatische SACD-Suche und lokale Angebotsvergleiche
+# Schnäppchenjäger – öffentliche Produktsuche, SACD-Suche und lokale Angebotsvergleiche
+
+## Allgemeine öffentliche Produktsuche (ab 1.9.0)
+
+Unter Linux/KDE in der Kontrollzentrale **Schnäppchenjäger → Beliebige Produkte direkt suchen / beobachten** (freie Suchbegriffe) oder **Exaktes Modell direkt suchen / beobachten** wählen. Optional einen persönlichen maximalen Angebotspreis eingeben. Ein Profil wird ohne Dienststart eingerichtet; danach ausdrücklich Monitoring starten oder unter Monitoring einmal suchen. CLI-Alternative:
+
+```sh
+kleinanzeiger-radar create-public 'Blu-ray Laufwerk' --maximum-eur 80
+# Der vorherige Befehl gibt den Profilpfad aus:
+kleinanzeiger-radar run-public /absoluter/pfad/profil.json
+kleinanzeiger-radar start /absoluter/pfad/profil.json
+kleinanzeiger-radar status /absoluter/pfad/profil.json
+kleinanzeiger-radar set-public-maximum /absoluter/pfad/profil.json --maximum-eur 75
+kleinanzeiger-radar set-public-maximum /absoluter/pfad/profil.json --clear
+kleinanzeiger-radar stop /absoluter/pfad/profil.json
+# Exaktes, nicht bloß ähnliches Modell für Angebotsvergleiche:
+kleinanzeiger-radar create-public 'LG BP55EB40' --exact-model --maximum-eur 80
+```
+
+Der erste erfolgreiche Abruf zeigt die aktuelle Ergebnisliste ohne Benachrichtigungen. Neue IDs und Preisänderungen werden in der eigenen SQLite-Historie pro Profil erfasst. Mit Preislimit werden relevante Zielereignisse und belegbare Modellpreisauffälligkeiten gemeldet; ohne Limit neue/angepasste Angebote. Ein freier Suchbegriff dient der Recherche und liefert **keine** Aussage, ob jedes Ergebnis tatsächlich passt oder besonders günstig ist. Ein explizit exaktes Modell nutzt den bestehenden Titel-/Variantenvergleich; erst bei mindestens vier anderen passenden Angeboten entsteht ein Vergleichsmedian. Preise sind Angebotspreise, Versand und Zustand oft unbelegt. Geräuschentwicklung ist beispielsweise nicht aus einem Suchtreffer ableitbar.
+
+Die bisherigen HTML-/JSON-Berichte und Systemd-Benutzertimer bleiben die Bedien- und Betriebswege. Alle allgemeinen Produktprofile teilen sich einen Abruf je 30 Minuten, auch manuelle Abrufe; bei mehreren aktiven Profilen können Timerläufe daher übersprungen werden, ohne dass eine bestimmte Abruffrequenz pro Profil zugesichert ist. SACD behält seinen bisherigen eigenen 30-Minuten-Rhythmus. Kein Konto, keine Nachrichten, keine Käufe, keine Umgehung von HTTP-Sperren. Eine Seite ohne eindeutig erkannte Inseratskarten ist kein nachgewiesener Nulltreffer; der letzte gute Bericht bleibt erhalten. Der Bericht enthält nur die letzte tatsächlich beobachtete Ergebnisseite, keine vollständige Marktübersicht oder Garantie der heutigen Verfügbarkeit.
+
+
 
 Der Kaufbereich ist unabhängig von der Verwaltung eigener Anzeigen. **Linux/KDE**
 sucht nach Aktivierung automatisch öffentlich angebotene silberne SACD-Player,

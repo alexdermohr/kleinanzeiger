@@ -1,18 +1,17 @@
 # Kleinanzeiger
 
-**Version 1.8.3 · Windows 11 (64 Bit)**
+**Version 1.9.0 · Windows 11 (64 Bit)**
 
 Kleinanzeiger hilft dir, eigene Anzeigen zu verwalten, Ergebnisse auszuwerten und mit KI neue Entwürfe vorzubereiten. Was veröffentlicht oder geändert wird, entscheidest du.
 
 **Schnäppchenjäger:** Über **Weitere Aktionen → Schnäppchenjäger** kann
 man selbst bereitgestellte Angebote (CSV/JSON) lokal bewerten und manuelle
 Kleinanzeigen-Suchen öffnen. Unter Linux/KDE ist zusätzlich eine bewusst
-aktivierte öffentliche SACD-Suche möglich; Windows nutzt weiterhin die
-lokale CSV-/JSON-Auswertung.
+aktivierte öffentliche Produkt- und SACD-Suche möglich.
 
 ## In drei Schritten starten
 
-1. [Kleinanzeiger für Windows herunterladen](https://github.com/alexdermohr/kleinanzeiger/releases/tag/v1.8.3) und das ZIP **vollständig entpacken**.
+1. [Kleinanzeiger für Windows herunterladen](https://github.com/alexdermohr/kleinanzeiger/releases/tag/v1.9.0) und das ZIP **vollständig entpacken**.
 2. Im entpackten Ordner **Kleinanzeiger.cmd** doppelklicken, **Installieren / aktualisieren** wählen und danach **Kleinanzeiger starten** anklicken. Für die Installation werden benötigte Komponenten gegebenenfalls über das Internet geladen.
 3. **Kleinanzeigen-Konto öffnen**, im eigenen Kleinanzeiger-Chrome anmelden und gegebenenfalls bestätigen. Dann Kleinanzeiger starten und im Dashboard **Mit Kleinanzeigen abgleichen** wählen.
 
@@ -41,12 +40,12 @@ Bei Problemen im Kleinanzeiger-Fenster **Fehlerdetails anzeigen** oder **Diagnos
 
 ### Linux / KDE
 
-**Linux/KDE ab 1.7.1:** Drei öffentliche SACD-Suchen wechseln alle 30 Minuten. Silberne Geräte mit Preis/Link; fehlender Farbbeleg erscheint getrennt zur Fotoprüfung, ohne Alarm. Modellmedian nur mit vier frischen Peers. Alternativ eigene EUR-Preislimits unter **Schnäppchenjäger → Monitoring** setzen: persönliche Ziele, keine Marktwerte. Dort auch Bericht und Benachrichtigungstest.
+**Ab 1.9.0:** Öffentliche Produktsuche mit lokalen Berichten und Preiszielen. Freie Suchbegriffe ohne Modellvergleich; exakte Modelle mit Vergleich. Alle Produktprofile teilen sich einen Abruf je 30 Minuten.
+
+**SACD:** Drei Suchbegriffe rotieren alle 30 Minuten. Farbprüfung separat, Modellmedian erst mit vier frischen Peers. **Monitoring** bietet Preislimits (keine Marktwerte), Berichte und Benachrichtigungstest.
 [Einrichtung der Schnäppchensuche](docs/schnaeppchenjaeger.md).
 
-`kleinanzeiger-center` öffnet die deutsche KDE-Kontrollzentrale mit Konto- und
-Offline-Start, geprüften SQLite-Backups, bestätigtem CSV/XLSX-Artikelimport,
-Wochenbericht und Schnäppchenjäger. Externes `kdialog` erforderlich:
+`kleinanzeiger-center` öffnet die KDE-Kontrollzentrale. Externes `kdialog` erforderlich:
 [NixOS-Installation und Desktop-Eintrag](docs/linux-kde-center.md).
 
 Ab 1.3.0: **Schnäppchenjäger → Neues Suchprofil einrichten** legt nach Eingabe

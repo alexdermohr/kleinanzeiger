@@ -240,7 +240,29 @@ class Center:
         from mark_api.radar_watch import RadarWatch
         manager = RadarWatch()
         try:
-            if choice in ("new", "silver-sacd", "public-sacd"):
+            if choice in ("public-product", "public-model"):
+                exact = choice == "public-model"
+                query = self.dialog("--inputbox", "Exakte Modellbezeichnung:" if exact else
+                                    "Öffentlicher Produktsuchbegriff (keine Modellpreiswertung):")
+                if query is None:
+                    return
+                maximum = self.dialog("--inputbox", "Persönlicher maximaler Angebotspreis in EUR "
+                                      "(optional, Versand nicht eingerechnet):")
+                if maximum is None:
+                    return
+                if maximum.strip():
+                    manager._price_target_value(maximum)
+                profile = manager.create_public(query, exact_model=exact)
+                if maximum.strip():
+                    manager.set_price_target(profile, 'profile:MAX', maximum)
+                self.text(f"Profil: {profile}\nBericht: {profile.parent / 'bericht.html'}\n\n"
+                          "Nur öffentliche Suchseiten. Erste Abfrage ist Bestandsaufnahme ohne Alarm. "
+                          "Produktmerkmale und Verfügbarkeit selbst prüfen. "
+                          "Produktprofile teilen sich einen Abruf je 30 Minuten.")
+                if self.dialog("--yesno", "Monitoring für dieses Produktprofil jetzt aktivieren?") is None:
+                    return
+                self.message(manager.watch(profile, "start"))
+            elif choice in ("new", "silver-sacd", "public-sacd"):
                 model = "SACD-Player silber" if choice in ("silver-sacd", "public-sacd") else self.dialog("--inputbox", "Exakte Modellbezeichnung (keine allgemeine Produktkategorie):")
                 if model is None:
                     return
@@ -303,13 +325,16 @@ class Center:
                                  "Unbekannte Mailformate erscheinen als Importdiagnose.")
                     return
                 status = manager.watch(profile, "status")
-                direct = manager.load(profile).get('input_type') == 'public'
+                config = manager.load(profile)
+                direct = config.get('input_type') == 'public'
+                product = bool(config.get('public_match'))
                 actions = ("status", "Status anzeigen", "report", "Kandidatenbericht öffnen",
                            "start", "Monitoring starten", "stop", "Monitoring stoppen")
                 if direct:
                     actions += ("fetch", "Öffentliche Suche jetzt ausführen",
                                 "notify-test", "Benachrichtigung testen",
-                                "price-target", "Persönliches Modellpreisziel setzen / löschen")
+                                "price-target", ("Persönliches Angebotspreisziel setzen / löschen" if product else
+                                                 "Persönliches Modellpreisziel setzen / löschen"))
                 action = self.dialog("--menu", status, *actions)
                 if action == "status":
                     self.text(manager.watch(profile, "status") + "\n\n" + manager.local_status(profile))
@@ -340,7 +365,8 @@ class Center:
                         entries.extend((key, label + (
                             " · Ziel " + existing + " EUR" if existing is not None else "")))
                     selected = self.dialog("--menu",
-                        "Persönliches Preislimit für ein bereits erkanntes Modell auswählen:", *entries)
+                        ("Persönliches Preislimit für dieses Suchprofil:" if product else
+                         "Persönliches Preislimit für ein bereits erkanntes Modell auswählen:"), *entries)
                     if selected is None:
                         return
                     if selected not in options:
@@ -364,7 +390,8 @@ class Center:
                         raise OSError("Desktop-Benachrichtigungsdienst nicht verfügbar.")
                     subprocess.run([notifier, "--app-name=Kleinanzeiger", "--",
                                     "Kleinanzeiger · Testmeldung",
-                                    "SACD-Radar: Dies ist ein Funktionstest, kein neues Angebot."],
+                                    ("Produkt-Radar: Dies ist ein Funktionstest, kein neues Angebot." if product else
+                                     "SACD-Radar: Dies ist ein Funktionstest, kein neues Angebot.")],
                                    shell=False, stdin=subprocess.DEVNULL,
                                    capture_output=True, timeout=10, check=True)
                     self.message("Testmeldung an den Desktop-Benachrichtigungsdienst übergeben. "
@@ -373,7 +400,9 @@ class Center:
                     from mark_api.public_sacd import run_public
                     result = run_public(profile)
                     self.message(f"Öffentliche Suche abgeschlossen: "
-                                 f"{result['known_candidate_count']} historisch beobachtete Kandidaten, "
+                                 f"{result['known_candidate_count']} "
+                                 + ("Festpreisangebote der letzten Suche, " if product else
+                                    "historisch beobachtete Kandidaten, ") +
                                  f"{result['candidate_events']} neue Ereignisse. "
                                  "Bericht über Monitoring öffnen.")
                 elif action in ("start", "stop"):
@@ -389,9 +418,11 @@ class Center:
                              "new", "Neues Suchprofil einrichten",
                              "silver-sacd", "Silberne SACD-Player beobachten",
                              "public-sacd", "Silberne SACD-Player direkt suchen (automatisch)",
+                             "public-product", "Beliebige Produkte direkt suchen / beobachten",
+                             "public-model", "Exaktes Modell direkt suchen / beobachten",
                              "watch", "Monitoring: Status / Starten / Stoppen",
                              "import", "Gespeicherte E-Mail (.eml) in Suchprofil importieren")
-        if choice in ("new", "silver-sacd", "public-sacd", "watch", "import"):
+        if choice in ("new", "silver-sacd", "public-sacd", "public-product", "public-model", "watch", "import"):
             self.radar_monitoring(choice)
             return
         if choice not in ("file", "search", "radar"):
@@ -495,7 +526,7 @@ Importiert werden lokale Entwürfe. Änderungen der Datei nach der Vorschau werd
 XLSX benötigt das optionale Paket openpyxl (private-web Extra).
 Backup: vorhandene Datenbank, neue Zieldatei in vorhandenem Ordner wählen.
 Wochenbericht: Zielordner wählen; vorhandener Bericht desselben UTC-Tages wird ersetzt.
-Schnäppchenjäger: lokale CSV/JSON, Suchmail-Radar und automatische öffentliche SACD-Suche.
+Schnäppchenjäger: lokale CSV/JSON, Suchmail-Radar und öffentliche Produkt-/SACD-Suche.
 Der SACD-Timer rotiert drei Suchbegriffe (auch SACD Player) bei höchstens einem Abruf alle 30 Minuten.
 Monitoring erlaubt persönliche Modellpreislimits, Status, Kandidatenbericht und Testbenachrichtigung.
 Kandidaten erscheinen aufsteigend nach beobachtetem Angebotspreis. Erst vier
@@ -508,7 +539,8 @@ Bei Start prüft die Kontrollzentrale im Hintergrund auf offizielle neue Version
 Unter Updates lassen sich verfügbare Versionshinweise im Browser öffnen.
 Die Installation erfolgt nicht automatisch. Bei Netzfehlern bleibt der Betrieb erhalten.
 """
-CHANGES = """Kleinanzeiger 1.8.3 · KDE-Kontrollzentrale
+CHANGES = """Kleinanzeiger 1.9.0 · KDE-Kontrollzentrale
+Neu: Beliebige Produkte direkt suchen und mit persönlichen Preiszielen beobachten.
 Behoben: Gleichzeitige Storage-Owner-Anfragen scheitern nicht mehr
 fälschlich an einer kurzlebigen SQLite-Journal-Datei.
 

@@ -1,0 +1,162 @@
+"""Public product profiles reuse the SACD transport and radar history.
+
+All fixtures are offline. Real user profiles and systemd are not touched.
+"""
+import json
+from itertools import count
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from test_public_sacd import card, page
+from mark_api.bargain_hunter import DealInputError, search_url
+from mark_api.bargain_radar import run as radar_run
+from mark_api.public_sacd import fetch_html, parse_search_html, run_public, PublicFetchDeferred
+from mark_api.radar_watch import RadarWatch
+
+
+class PublicProductTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        self.manager = RadarWatch(root / 'data', root / 'units')
+        self.profile = self.manager.create_public('Blu-ray Laufwerk')
+        clock = patch('mark_api.public_sacd._attempt_time', side_effect=count(1800000000, 1801))
+        clock.start()
+        self.addCleanup(clock.stop)
+        no_notify = patch('mark_api.bargain_radar.shutil.which', return_value=None)
+        no_notify.start()
+        self.addCleanup(no_notify.stop)
+
+    def test_profile_identity_url_timer_and_targets(self):
+        self.assertEqual(self.manager.create_public(' Blu-ray Laufwerk '), self.profile)
+        exact = self.manager.create_public('Blu-ray Laufwerk', exact_model=True)
+        self.assertNotEqual(exact, self.profile)
+        self.assertEqual(self.manager.load(self.profile)['search_url'], search_url('Blu-ray Laufwerk'))
+        self.assertEqual(self.manager.price_targets(self.profile), {})
+        original = self.profile.read_bytes()
+        self.manager.set_price_target(self.profile, 'profile:MAX', '80')
+        self.assertEqual(self.manager.price_targets(self.profile), {'profile:MAX': '80.00'})
+        self.assertEqual(self.manager.create_public('Blu-ray Laufwerk'), self.profile)
+        self.assertEqual(self.profile.read_bytes(), original)
+        self.assertEqual(self.manager.price_target_models(self.profile),
+                         {'profile:MAX': 'Blu-ray Laufwerk · persönlicher Angebotspreis'})
+        with self.assertRaises(ValueError):
+            self.manager.set_price_target(self.profile, 'denon:DCD1700NE', '80')
+        self.assertEqual(self.manager.set_price_target(self.profile, 'profile:MAX', None), {})
+        contents = self.manager.unit_content(self.profile)
+        self.assertIn('mark_api.public_sacd', next(v for k, v in contents.items() if k.endswith('.service')))
+        self.assertIn('OnUnitActiveSec=30min', next(v for k, v in contents.items() if k.endswith('.timer')))
+        bad = dict(self.manager.load(self.profile), search_url='https://evil.example/')
+        self.profile.write_text(json.dumps(bad))
+        with self.assertRaises(ValueError):
+            run_public(self.profile, fetcher=lambda _: self.fail('unexpected fetch'))
+
+    def test_broad_query_never_claims_mixed_models_are_comparable(self):
+        rows = [card(str(1234567 + i), title, price) for i, (title, price) in enumerate([
+            ('Pioneer BDR-XD08EMB-S Blu-ray Laufwerk', '70 €'),
+            ('LG BP55EB40 Blu-ray Brenner', '50 €'),
+            ('ASUS BW-16D1HT Blu-ray Laufwerk', '180 €'),
+            ('LG BH16NS55 Blu-ray Brenner', '160 €'),
+            ('Verbatim Blu-ray Brenner', '150 €'),
+            ('Plextor PX-B310U Blu-ray Laufwerk', '140 €'),
+            ('Blu-ray Laufwerk defekt', '20 €'),
+            ('Suche Blu-ray Laufwerk', '30 € VB'),
+        ])]
+        result = run_public(self.profile, fetcher=lambda _: page(*rows))
+        self.assertEqual(result['reference_type'], 'public_query_asking_prices')
+        self.assertEqual(result['known_candidate_count'], 6)
+        self.assertEqual(result['candidate_events'], 0)
+        self.assertEqual(result['new'], 0)
+        self.assertEqual(result['hits'], 0)
+        self.assertTrue(all(x['peer_median_eur'] is None and x['peer_count'] == 0
+                            for x in result['known_candidates']))
+        self.assertEqual(result['known_candidates'][0]['title'], 'LG BP55EB40 Blu-ray Brenner')
+        self.assertIn('LG BP55EB40', (self.profile.parent / 'bericht.html').read_text())
+        self.assertEqual(json.loads((self.profile.parent / 'bericht.json').read_text()), result)
+
+    def test_initial_baseline_and_price_target_event_are_deduplicated(self):
+        self.manager.set_price_target(self.profile, 'profile:MAX', '80')
+        before = page(card('1234567', 'Pioneer Blu-ray Brenner', '100 €'),
+                      card('1234568', 'LG Blu-ray Brenner', '60 €'))
+        after = page(card('1234567', 'Pioneer Blu-ray Brenner', '75 €'),
+                     card('1234568', 'LG Blu-ray Brenner', '60 €'))
+        with patch('mark_api.bargain_radar.shutil.which', return_value='/mock/notify-send'), \
+             patch('mark_api.bargain_radar.subprocess.run') as notifier:
+            baseline = run_public(self.profile, fetcher=lambda _: before)
+            self.assertEqual(baseline['candidate_events'], 0)
+            notifier.assert_not_called()
+            result = run_public(self.profile, fetcher=lambda _: after)
+            self.assertEqual((result['price_changes'], result['personal_price_hits'], result['hits']), (1, 1, 0))
+            self.assertEqual(result['offers'][0]['previous_price_eur'], '100.00')
+            notifier.assert_called_once()
+            again = run_public(self.profile, fetcher=lambda _: after)
+            self.assertEqual(again['candidate_events'], 0)
+            notifier.assert_called_once()
+
+    def test_exact_model_reuses_existing_peer_comparison(self):
+        profile = self.manager.create_public('LG BP55EB40', exact_model=True)
+        listings = [card(str(1234567+i), 'LG BP55EB40 Blu-ray Brenner', f'{price} €')
+                    for i, price in enumerate([20, 100, 110, 120, 130])]
+        listings += [card('1234572', 'LG BP50NB40 Blu-ray Brenner', '10 €')]
+        result = run_public(profile, fetcher=lambda _: page(*listings))
+        self.assertEqual(result['reference_type'], 'public_model_asking_prices')
+        self.assertEqual(result['known_candidate_count'], 5)
+        cheap = result['known_candidates'][0]
+        self.assertEqual(cheap['peer_count'], 4)
+        self.assertEqual(cheap['peer_median_eur'], '115.00')
+        self.assertEqual(cheap['classification'], 'auffällig günstig')
+        self.assertEqual(result['candidate_events'], 0)
+
+    def test_all_product_profiles_share_cooldown_even_after_failure(self):
+        second = self.manager.create_public('LG BP55EB40')
+        before = page(card('1234567', 'LG BP55EB40 Blu-ray Brenner', '65 €'))
+        with patch('mark_api.public_sacd._attempt_time', side_effect=[1800000000, 1800000001, 1800001801, 1800001802]):
+            run_public(self.profile, fetcher=lambda _: before)
+            with self.assertRaises(PublicFetchDeferred):
+                run_public(second, fetcher=lambda _: self.fail('extra request'))
+            with self.assertRaisesRegex(DealInputError, 'HTTP 403'):
+                run_public(second, fetcher=lambda _: (_ for _ in ()).throw(DealInputError('HTTP 403')))
+            with self.assertRaises(PublicFetchDeferred):
+                run_public(self.profile, fetcher=lambda _: self.fail('extra request'))
+        self.assertFalse((second.parent / 'bericht.json').exists())
+
+    def test_concurrent_product_timers_defer_without_a_request(self):
+        from mark_api.public_sacd import _single_public_run
+        other = self.manager.create_public('LG BP55EB40')
+        with _single_public_run(self.profile, product=True):
+            with self.assertRaises(PublicFetchDeferred):
+                run_public(other, fetcher=lambda _: self.fail('overlapping request'))
+
+    def test_invalid_page_preserves_last_good_report_and_no_snapshot_replay(self):
+        run_public(self.profile, fetcher=lambda _: page(card('1234567', 'LG BP55EB40 Blu-ray Brenner', '65 €')))
+        before = {name: (self.profile.parent / name).read_bytes()
+                  for name in ('angebote.json', 'bericht.json', 'bericht.html', 'history.sqlite')}
+        with self.assertRaises(DealInputError):
+            run_public(self.profile, fetcher=lambda _: '<html>Bitte anmelden</html>')
+        with self.assertRaises(DealInputError):
+            radar_run(self.profile)
+        self.assertEqual(before, {name: (self.profile.parent / name).read_bytes()
+                                  for name in before})
+        with self.assertRaises(DealInputError):
+            fetch_html('https://evil.example/', product_query='Blu-ray')
+        with self.assertRaises(DealInputError):
+            parse_search_html(page(card('1234567')), review_missing_color=True, product_query='Blu-ray')
+
+    def test_gui_creates_profile_without_activating_on_cancel(self):
+        from kleinanzeiger.linux_center import Center
+        center = Center('/usr/bin/kdialog', db=self.profile.parent / 'not-a-db')
+        with patch('mark_api.radar_watch.RadarWatch', return_value=self.manager), \
+             patch.object(center, 'text'), \
+             patch.object(center, 'dialog', side_effect=['LG BP55EB40', '80', None]), \
+             patch.object(self.manager, 'watch') as watch:
+            center.radar_monitoring('public-model')
+        profile = self.manager.create_public('LG BP55EB40', exact_model=True)
+        self.assertEqual(self.manager.price_targets(profile), {'profile:MAX': '80.00'})
+        watch.assert_not_called()
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,4 +1,4 @@
-"""Low-frequency public SACD search. No sessions, mail or circumvention.
+"""Low-frequency public product and SACD search. No sessions, mail or circumvention.
 
 Pages are untrusted. Only public listing IDs/titles/prices/direct URLs are retained.
 A failed, blocked or structurally changed page never replaces the last good report.
@@ -22,14 +22,14 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
-from .bargain_hunter import DealInputError, euro, normalize_offer
+from .bargain_hunter import DealInputError, euro, normalize_offer, search_url, matches_model, _DAMAGED
 from .bargain_radar import atomic_report, run as radar_run
 from .silver_sacd import CATEGORY, SEARCH_URL, SEARCH_URLS, rejection, model_key
 
 MAX_PAGE_BYTES = 1_250_000
 MIN_FETCH_INTERVAL_SECONDS = 30 * 60
-# The first argument remains a fixed, public page; only a same-host HTTPS
-# SEO redirect to another /s-... search page is allowed.
+# Only fixed SACD pages or URLs constructed from a validated product query;
+# only same-host HTTPS redirects to another /s-... search page are allowed.
 BASE = "https://www.kleinanzeigen.de"
 AD_PATH = re.compile(r"/s-anzeige/[a-zA-Z0-9._%-]+/([1-9][0-9]{5,19})(?:-[0-9]+-[0-9]+)?\Z")
 NUMERIC_PRICE = re.compile(r"([0-9]{1,3}(?:\.[0-9]{3})*|[0-9]+)(?:,([0-9]{1,2}))?\s*€\Z")
@@ -73,9 +73,12 @@ def _trusted_https_context() -> ssl.SSLContext:
     raise DealInputError("Kein vertrauenswürdiges TLS-Zertifikatsbündel verfügbar")
 
 
-def fetch_html(url: str = SEARCH_URL) -> str:
+def fetch_html(url: str = SEARCH_URL, *, product_query: str | None = None) -> str:
     """Exactly one request per invocation, no login, cookies, JS, retries or proxies."""
-    if url not in SEARCH_URLS:
+    if product_query is not None:
+        if url != search_url(product_query):
+            raise DealInputError("Nur die aus dem Produktprofil erzeugte Suchadresse ist zugelassen")
+    elif url not in SEARCH_URLS:
         raise DealInputError("Nur fest vorgesehene öffentliche SACD-Suchen sind zugelassen")
     request = Request(url, headers={"User-Agent": USER_AGENT, "Accept": "text/html"})
     # ProxyHandler({}) avoids unintended use of a proxy from the environment.
@@ -150,8 +153,12 @@ class _Cards(HTMLParser):
 
 
 def parse_search_html(page: str, *, observed_at: str | None = None,
-                      review_missing_color: bool = False) -> tuple[list[dict], dict]:
-    """Fail on unexpected layouts; ignore VB/free listings, accessories and black players."""
+                      review_missing_color: bool = False,
+                      product_query: str | None = None,
+                      exact_model: bool = False) -> tuple[list[dict], dict]:
+    """Fail on unexpected layouts; product searches retain positive fixed-price cards."""
+    if product_query is not None and review_missing_color:
+        raise DealInputError("Farbprüfung gehört ausschließlich zur SACD-Suche")
     if not isinstance(page, str) or len(page) > MAX_PAGE_BYTES:
         raise DealInputError("Ungültige Suchseite")
     if not re.search(r'<ul\b[^>]*\bid="srchrslt-adtable"', page):
@@ -182,7 +189,12 @@ def parse_search_html(page: str, *, observed_at: str | None = None,
         value = " ".join(card["price"].split())
         if not title or len(title) > 350 or not value:
             raise DealInputError("Inseratskarte ohne Titel oder Preis")
-        reason = rejection(title)
+        if product_query is None:
+            reason = rejection(title)
+        elif _DAMAGED.search(title) or (exact_model and not matches_model(title, product_query)):
+            reason = "Defekt/Suchanzeige oder abweichendes Modell"
+        else:
+            reason = None
         # A known SACD model without a colour claim is worth manual photo
         # inspection, but is NEVER an accepted silver candidate or an alert.
         check_color = (review_missing_color
@@ -220,9 +232,10 @@ def parse_search_html(page: str, *, observed_at: str | None = None,
 
 
 @contextmanager
-def _single_public_run(profile: Path):
-    """No overlap between a systemd timer run and a manual KDE refresh."""
-    lock_path = profile.parent / ".public-sacd.lock"
+def _single_public_run(profile: Path, *, product: bool = False):
+    """Serialize manual/timer runs; product profiles share one request budget."""
+    lock_path = (profile.parent.parent / ".public-products.lock" if product
+                 else profile.parent / ".public-sacd.lock")
     fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         info = os.fstat(fd)
@@ -232,6 +245,8 @@ def _single_public_run(profile: Path):
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
+            if product:
+                raise PublicFetchDeferred("Ein anderes Produktprofil nutzt gerade das gemeinsame Abrufbudget") from exc
             raise DealInputError("Öffentliche Suche läuft bereits") from exc
         yield fd
     finally:
@@ -243,7 +258,7 @@ def _attempt_time() -> int:
     return int(datetime.now(timezone.utc).timestamp())
 
 
-def _enforce_fetch_interval(lock_fd: int) -> int:
+def _enforce_fetch_interval(lock_fd: int, *, query_count: int = len(SEARCH_URLS)) -> int:
     """Persist time and query rotation before the single network request.
 
     The old one-line timestamp format remains readable during upgrades.
@@ -262,7 +277,7 @@ def _enforce_fetch_interval(lock_fd: int) -> int:
             last = int(fields[0])
             if len(fields) == 2:
                 previous_slot = int(fields[1])
-            if previous_slot < -1 or previous_slot >= len(SEARCH_URLS):
+            if previous_slot < -1 or previous_slot >= query_count:
                 raise ValueError("invalid query slot")
         except (UnicodeError, ValueError) as exc:
             raise DealInputError("Ungültiger letzter Abrufzeitpunkt") from exc
@@ -270,7 +285,7 @@ def _enforce_fetch_interval(lock_fd: int) -> int:
             raise DealInputError("Letzter Abrufzeitpunkt liegt in der Zukunft")
         if now < last + MIN_FETCH_INTERVAL_SECONDS:
             raise PublicFetchDeferred("Öffentliche Suche höchstens alle 30 Minuten erlaubt")
-    slot = (previous_slot + 1) % len(SEARCH_URLS)
+    slot = (previous_slot + 1) % query_count
     payload = f"{now} {slot}\n".encode("ascii")
     os.lseek(lock_fd, 0, os.SEEK_SET)
     if os.write(lock_fd, payload) != len(payload):
@@ -280,25 +295,30 @@ def _enforce_fetch_interval(lock_fd: int) -> int:
     return slot
 
 
-def run_public(profile: Path, *, fetcher=fetch_html) -> dict:
+def run_public(profile: Path, *, fetcher=None) -> dict:
     from .radar_watch import RadarWatch, safe
     profile = profile.absolute()
     manager = RadarWatch(profile.parent.parent)
     config = manager.load(profile)
-    if config.get("input_type") != "public" or config.get("category") != CATEGORY:
-        raise DealInputError("Nur das separat eingerichtete öffentliche SACD-Profil ist erlaubt")
+    product = config.get("public_match") in ("query", "model")
+    if config.get("input_type") != "public" or not (config.get("category") == CATEGORY or product):
+        raise DealInputError("Nur eingerichtete öffentliche Suchprofile sind erlaubt")
     # An invalid price-target file must never consume the fetch slot or
     # overwrite a successful previous public snapshot.
     manager.price_targets(profile)
-    with _single_public_run(profile) as lock_fd:
-        slot = _enforce_fetch_interval(lock_fd)
-        page = fetcher(SEARCH_URLS[slot])
-        rows, stats = parse_search_html(page, review_missing_color=True)
+    urls = (config["search_url"],) if product else SEARCH_URLS
+    with _single_public_run(profile, product=product) as lock_fd:
+        slot = _enforce_fetch_interval(lock_fd, query_count=len(urls))
+        query = config["model"] if product else None
+        page = fetcher(urls[slot]) if fetcher is not None else (
+            fetch_html(urls[slot], product_query=query) if product else fetch_html(urls[slot]))
+        rows, stats = parse_search_html(page, review_missing_color=not product,
+                                        product_query=query, exact_model=config.get("public_match") == "model")
         color_review = stats.pop('color_review', [])
         # Private per-fetch IDs; do not persist unrelated rejected listings.
         seen_ids = set(stats.pop('_seen_ids', ()))
-        stats.update(query_index=slot + 1, query_total=len(SEARCH_URLS),
-                     query_url=SEARCH_URLS[slot])
+        stats.update(query_index=slot + 1, query_total=len(urls),
+                     query_url=urls[slot])
         # Never update the snapshot or history on HTTP errors / invalid HTML.
         target = profile.parent / "angebote.json"
         if target.exists() or target.is_symlink():
@@ -310,7 +330,7 @@ def run_public(profile: Path, *, fetcher=fetch_html) -> dict:
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="Öffentliche silberne SACD-Angebote einmal prüfen (kein Konto)")
+    parser = argparse.ArgumentParser(description="Öffentliche Produkt- oder SACD-Angebote einmal prüfen (kein Konto)")
     parser.add_argument("--profile", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
@@ -322,7 +342,7 @@ def main(argv=None) -> int:
         print(json.dumps({"status": "skipped", "reason": "cooldown"}))
         return 0
     except (ValueError, OSError) as exc:
-        print(f"Öffentliche SACD-Suche: {exc}", file=sys.stderr)
+        print(f"Öffentliche Suche: {exc}", file=sys.stderr)
         return 2
     print(json.dumps({k: result[k] for k in ("new", "price_changes", "candidate_events",
                                              "known_candidate_count", "public_search")}, ensure_ascii=False))
