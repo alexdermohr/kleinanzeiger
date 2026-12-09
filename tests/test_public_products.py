@@ -147,12 +147,19 @@ class PublicProductTests(unittest.TestCase):
 
 
     @staticmethod
-    def empty_page(content="<p>Es wurden leider keine Ergebnisse gefunden.</p>"):
-        # Synthetic reduction of the public search layout and documented German
-        # empty-state message. No captured seller or user information.
-        return ('<html><body id="srchrslt"><main id="srchrslt-content">'
-                '<div id="srchrslt-results">' + content +
-                '</div></main></body></html>')
+    def empty_page(content=None, *, query="lg bp55eb40"):
+        # Reduced fixture of the actual 2026-12-09 LG response. The two
+        # independently scoped markers and zero-card condition were observed
+        # in task 02a06affb36a49c1b29adf8d; no personal or seller data.
+        if content is None:
+            content = ("<p>Es wurden leider keine Ergebnisse für "
+                       "<strong>" + query + "</strong> gefunden.</p>")
+        return ('<html><body id="srchrslt"><div><h1>'
+                '<span id="srp-breadcrumb-summary">Es wurden keine Ergebnisse für „'
+                + query + '“ in Deutschland gefunden,</span></h1></div>'
+                '<main id="srchrslt-content"><div id="srchrslt-results">'
+                '<section id="saved-search-empty-result"><div>' + content +
+                '</div></section></div></main></body></html>')
 
     def test_explicit_empty_product_page_is_successful_and_not_a_false_market_event(self):
         profile = self.manager.create_public('LG BP55EB40', exact_model=True)
@@ -180,7 +187,8 @@ class PublicProductTests(unittest.TestCase):
 
     def test_empty_list_requires_explicit_scoped_notice(self):
         rows, stats = parse_search_html(
-            self.empty_page('<p>Es wurden leider keine Ergebnisse gefunden.</p>'
+            self.empty_page('<p>Es wurden leider keine Ergebnisse für '
+                            '<strong>lg bp55eb40</strong> gefunden.</p>'
                             '<ul id="srchrslt-adtable"></ul>'),
             product_query='LG BP55EB40')
         self.assertEqual(rows, [])
@@ -197,13 +205,29 @@ class PublicProductTests(unittest.TestCase):
             self.empty_page('<p>Bitte anmelden</p>'),
             self.empty_page('<ul id="srchrslt-adtable"></ul>'),
             self.empty_page().replace('</main>', ''),
-            self.empty_page('<p>Es wurden leider keine Ergebnisse gefunden.</p>' +
+            self.empty_page(query="lg bp50nb40"),
+            self.empty_page().replace('id="saved-search-empty-result"', 'id="other"'),
+            self.empty_page().replace('id="srp-breadcrumb-summary"', 'id="other"'),
+            self.empty_page().replace('<h1>', '<h2>').replace('</h1>', '</h2>'),
+            self.empty_page().replace('<section id=', '<section hidden id='),
+            self.empty_page().replace('<span id=', '<span hidden id='),
+            self.empty_page('<script>Es wurden leider keine Ergebnisse für lg bp55eb40 gefunden.</script>'),
+            self.empty_page('<div hidden>Es wurden leider keine Ergebnisse für lg bp55eb40 gefunden.</div>'),
+            self.empty_page().replace('</body>', card('1234567', 'LG BP55EB40', '70 €') + '</body>'),
+
+            self.empty_page('<p>Es wurden leider keine Ergebnisse für lg bp55eb40 gefunden.</p>' +
                             card('1234567', 'LG BP55EB40', '70 €')),
         ]
         for body in invalid:
             with self.subTest(body=body):
                 with self.assertRaises(DealInputError):
                     parse_search_html(body, product_query='LG BP55EB40')
+        # Provider search normalization may split hyphens, but order and
+        # actual query identity must remain bound.
+        rows, stats = parse_search_html(self.empty_page(query="pioneer bdr xd08emb s"),
+                                        product_query="Pioneer BDR-XD08EMB-S")
+        self.assertEqual(rows, [])
+        self.assertTrue(stats["explicit_empty_result"])
         # The preexisting SACD semantics are unchanged.
         with self.assertRaises(DealInputError):
             parse_search_html(self.empty_page(), review_missing_color=True)

@@ -153,94 +153,107 @@ class _Cards(HTMLParser):
 
 
 class _EmptyProductPage(HTMLParser):
-    """Recognize the explicit empty state in the primary public search area.
+    """Recognize the observed provider zero-result page, not a missing list.
 
-    Absence of a list alone is never evidence of zero results.  A message
-    outside the expected search structure, in an advertisement or in script
-    content is not a valid empty-state observation.
+    The real LG page (2026-12-09, task 02a06affb36a49c1b29adf8d)
+    contains a query-specific breadcrumb and a saved-search-empty-result
+    section in the primary results area, with no listing cards.
     """
-    notice = "Es wurden leider keine Ergebnisse gefunden."
+    roles = {
+        "srchrslt": ("body", None),
+        "srchrslt-content": ("main", "srchrslt"),
+        "srchrslt-results": ("div", "srchrslt-content"),
+        "saved-search-empty-result": ("section", "srchrslt-results"),
+        "srp-breadcrumb-summary": ("span", "srchrslt"),
+    }
+    void = {"area", "base", "br", "col", "embed", "hr", "img", "input",
+            "link", "meta", "param", "source", "track", "wbr"}
     ignored_tags = {"script", "style", "template", "noscript", "article"}
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
-        self.body = False
-        self.main = False
-        self.results_depth = 0
-        self.results_count = 0
-        self.results_closed = False
-        self.main_closed = False
-        self.notices = 0
-        self.conflicting_cards = False
-        self.ignored = []
+        self.stack = []
+        self.counts = {role: 0 for role in self.roles}
+        self.closed = set()
+        self.summary = []
+        self.notice = []
+        self.invalid = False
 
     def handle_starttag(self, tag, attributes):
         attrs = dict(attributes)
-        if self.ignored:
-            # Track same-tag nesting inside ignored containers without
-            # requiring well-formed HTML for unrelated void/optional tags.
-            if tag in self.ignored_tags or tag == self.ignored[-1]:
-                self.ignored.append(tag)
-            return
-        hidden = ("hidden" in attrs or attrs.get("aria-hidden") == "true"
-                  or bool(re.search(r"(?:display:\s*none|visibility:\s*hidden)\b",
-                                    attrs.get("style") or "", re.I)))
-        if self.results_depth and attrs.get("data-adid"):
-            self.conflicting_cards = True
-        if tag in self.ignored_tags or (hidden and tag in ("div", "p", "span", "section", "h1", "h2", "h3")):
-            self.ignored.append(tag)
-            return
-        if tag == "body":
-            self.body = attrs.get("id") == "srchrslt"
-        elif tag == "main":
-            self.main = self.body and attrs.get("id") == "srchrslt-content"
-        elif tag == "div":
-            if self.results_depth:
-                self.results_depth += 1
-                if attrs.get("id") == "srchrslt-results":
-                    self.results_count += 1
-            elif self.main and attrs.get("id") == "srchrslt-results":
-                self.results_depth = 1
-                self.results_count += 1
+        ancestors = {role for _, role, _ in self.stack if role}
+        ignored = (bool(self.stack and self.stack[-1][2])
+                   or tag in self.ignored_tags or "hidden" in attrs
+                   or "inert" in attrs or attrs.get("aria-hidden") == "true"
+                   or bool(re.search(r"(?:display:\s*none|visibility:\s*hidden)\b",
+                                     attrs.get("style") or "", re.I)))
+        # The observed page has no cards at all; contradictory markup is
+        # rejected even if a listing is outside the primary result container.
+        if attrs.get("data-adid"):
+            self.invalid = True
+        role = attrs.get("id")
+        if role in self.roles:
+            expected_tag, parent = self.roles[role]
+            self.counts[role] += 1
+            if (tag != expected_tag or ignored or
+                    (parent is not None and parent not in ancestors) or
+                    (role == "srp-breadcrumb-summary" and
+                     not any(t == "h1" for t, _, _ in self.stack))):
+                self.invalid = True
+        else:
+            role = None
+        if tag not in self.void:
+            self.stack.append((tag, role, ignored))
 
     def handle_endtag(self, tag):
-        if self.ignored:
-            if tag == self.ignored[-1]:
-                self.ignored.pop()
-            return
-        if tag == "div" and self.results_depth:
-            self.results_depth -= 1
-            if not self.results_depth:
-                self.results_closed = True
-        elif tag in ("body", "main"):
-            if tag == "main" and self.main and self.results_closed and not self.results_depth:
-                self.main_closed = True
-            if self.results_depth:
-                self.results_closed = False
-                self.results_depth = 0
-            self.main = False
-            if tag == "body":
-                self.body = False
+        # HTML permits optional closing tags. Require explicit closure of
+        # every evidence-bearing container, not of unrelated markup.
+        for index in range(len(self.stack) - 1, -1, -1):
+            t, role, _ = self.stack[index]
+            if t == tag:
+                if any(r for _, r, _ in self.stack[index + 1:]):
+                    self.invalid = True
+                if role:
+                    self.closed.add(role)
+                del self.stack[index:]
+                return
 
     def handle_data(self, value):
-        if self.results_depth and self.main and not self.ignored:
-            if " ".join(value.split()) == self.notice:
-                self.notices += 1
+        if not self.stack or self.stack[-1][2]:
+            return
+        ancestors = {role for _, role, _ in self.stack if role}
+        if "srp-breadcrumb-summary" in ancestors:
+            self.summary.append(value)
+        if "saved-search-empty-result" in ancestors:
+            self.notice.append(value)
 
-    def confirmed(self):
-        return (self.results_count == 1 and self.results_closed and self.main_closed
-                and self.results_depth == 0 and not self.ignored
-                and self.notices == 1 and not self.conflicting_cards)
+    @staticmethod
+    def _query_key(value):
+        # The provider lowercases and separates hyphenated search terms.
+        # Preserve their order and all other characters.
+        return re.sub(r"[-\s]+", " ", value.casefold()).strip()
+
+    def confirmed(self, query):
+        header = " ".join("".join(self.summary).split())
+        notice = " ".join("".join(self.notice).split())
+        match = re.fullmatch(
+            r'Es wurden keine Ergebnisse für „([^“]+)“ in Deutschland gefunden(?:[,.].*)?',
+            header)
+        return (not self.invalid and all(n == 1 for n in self.counts.values())
+                and self.closed == set(self.roles) and match is not None
+                and self._query_key(match[1]) == self._query_key(query)
+                and len(re.findall(r"(?:^|\s)Es wurden leider keine Ergebnisse für(?:\s|$)",
+                                   notice)) == 1)
 
 
-def _explicit_empty_product_page(page: str) -> bool:
+def _explicit_empty_product_page(page: str, query: str) -> bool:
     parser = _EmptyProductPage()
     try:
         parser.feed(page)
         parser.close()
     except (ValueError, AssertionError):
         return False
-    return parser.confirmed()
+    return parser.confirmed(query)
 
 
 def parse_search_html(page: str, *, observed_at: str | None = None,
@@ -253,7 +266,7 @@ def parse_search_html(page: str, *, observed_at: str | None = None,
     if not isinstance(page, str) or len(page) > MAX_PAGE_BYTES:
         raise DealInputError("Ungültige Suchseite")
     if not re.search(r'<ul\b[^>]*\bid="srchrslt-adtable"', page):
-        if product_query is not None and _explicit_empty_product_page(page):
+        if product_query is not None and _explicit_empty_product_page(page, product_query):
             return [], {"visible_cards": 0, "accepted_fixed_price": 0,
                         "ignored_or_unpriced": 0, "explicit_empty_result": True}
         raise DealInputError("Ergebnisliste nicht vorhanden; keine Daten verändert")
@@ -264,7 +277,7 @@ def parse_search_html(page: str, *, observed_at: str | None = None,
     except (ValueError, AssertionError) as exc:
         raise DealInputError("Inserats-HTML ist nicht lesbar") from exc
     if not parser.cards and parser.card is None and product_query is not None:
-        if _explicit_empty_product_page(page):
+        if _explicit_empty_product_page(page, product_query):
             return [], {"visible_cards": 0, "accepted_fixed_price": 0,
                         "ignored_or_unpriced": 0, "explicit_empty_result": True}
     if not parser.cards or parser.card is not None or len(parser.cards) > 200:
