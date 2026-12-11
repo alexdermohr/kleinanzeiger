@@ -612,7 +612,12 @@ def main(argv=None) -> int:
             except PublicFetchDeferred:
                 print(json.dumps({'status': 'skipped', 'reason': 'cooldown'}))
                 return 0
-            print(json.dumps({key: result[key] for key in ('candidate_events', 'known_candidate_count', 'price_changes', 'public_search')}, ensure_ascii=False))
+            output = {key: result[key] for key in ('candidate_events', 'known_candidate_count', 'price_changes', 'public_search')}
+            if 'verified_detail_events' in result:
+                output.update(verified_detail_events=result['verified_detail_events'],
+                              detail_pending_count=len(result['detail_pending']),
+                              detail_checked=result['detail_checked'])
+            print(json.dumps(output, ensure_ascii=False))
         elif args.action == 'create':
             print(manager.create(args.model))
         elif args.action == 'deliver':
