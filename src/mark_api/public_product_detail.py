@@ -196,6 +196,8 @@ def pending_detail(profile, config, targets):
     if not isinstance(queue, list) or len(queue) > 200:
         raise DealInputError("Ungültige Detailwarteschlange")
     now = datetime.now(timezone.utc)
+    from .bargain_hunter import catalog_match, catalog_order
+    catalog = config.get('public_match') == 'query' and any(k.startswith('model:') for k in targets)
     fresh = []
     candidates = {row['id']: row for row in result['known_candidates']}
     seen = set()
@@ -209,7 +211,16 @@ def pending_detail(profile, config, targets):
             raise DealInputError('Detailereignis passt nicht zur letzten Suchbeobachtung')
         seen.add(offer.uid)
         observed = _observation_instant(event.get('observed_at'))
-        target = targets.get('profile:MAX')
+        if catalog:
+            key = catalog_match(offer.title, targets)
+            if key is None or offer.price_eur > Decimal(targets[key]):
+                continue
+            event = dict(event, catalog_model=key)
+            target = targets[key]
+        else:
+            if event.get('catalog_model'):
+                continue
+            target = targets.get('profile:MAX')
         if (target is not None and offer.price_eur > Decimal(target)
                 and event['classification'] != 'auffällig günstig'):
             continue
@@ -218,7 +229,7 @@ def pending_detail(profile, config, targets):
                               personal_price_met=target is not None and offer.price_eur <= Decimal(target)))
     if not fresh:
         return None
-    return latest, result, fresh
+    return latest, result, sorted(fresh, key=catalog_order) if catalog else fresh
 
 
 def complete_detail(profile, pending, page, *, fetch_error=None):

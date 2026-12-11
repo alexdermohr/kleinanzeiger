@@ -156,6 +156,8 @@ def run(config_path: Path, *, color_review: list[dict] | None = None,
     if public_mode and (category or product):
         from .radar_watch import RadarWatch
         targets = RadarWatch(config_path.parent.parent).price_targets(config_path)
+    from .bargain_hunter import catalog_match, catalog_order
+    catalog = product_mode == 'query' and any(k.startswith('model:') for k in targets)
     color_review = color_review or []
     color_review_retired_ids: list[str] = []
     diagnostics = []
@@ -259,8 +261,8 @@ def run(config_path: Path, *, color_review: list[dict] | None = None,
             rejected = (rejection(offer.title) if category else
                         _DAMAGED.search(offer.title) if product_mode == 'query' else
                         not matches_model(offer.title, model))
-            if rejected or _DAMAGED.search(offer.condition):
-
+            if rejected or _DAMAGED.search(offer.condition) or (
+                    catalog and not catalog_match(offer.title, targets)):
                 continue
             current = json.loads(json.dumps(asdict(offer), default=str))
             payload = json.dumps(current, sort_keys=True)
@@ -307,8 +309,15 @@ def run(config_path: Path, *, color_review: list[dict] | None = None,
             evaluated = assess_offers(current_offers, model, min_peers=min_peers,
                                       discount_threshold=threshold)
         if product:
-            target = targets.get('profile:MAX')
             for item in evaluated:
+                if catalog:
+                    key = catalog_match(item['title'], targets)
+                    item['catalog_model'] = key
+                    target = targets[key]
+                    item['notes'].append('Modellkatalog: ' + key.split(':', 2)[2]
+                                         + ' · Priorität ' + key.split(':', 2)[1])
+                else:
+                    target = targets.get('profile:MAX')
                 item['availability'] = 'unverified'
                 item['notes'].append('Nur Suchkarte; Einzelanzeige nicht verifiziert.')
                 item['personal_price_target_eur'] = target
@@ -319,8 +328,7 @@ def run(config_path: Path, *, color_review: list[dict] | None = None,
                         f"Persönliches Angebotspreisziel {target} EUR: " +
                         ('erreicht' if item['personal_price_met'] else 'nicht erreicht') +
                         '; kein Nachweis eines Marktrabattes, Versand nicht eingerechnet.')
-            known_candidates = sorted(evaluated, key=lambda item: (
-                Decimal(item['price_eur']), item['id']))
+            known_candidates = sorted(evaluated, key=catalog_order)
         if public_mode and category:
             # A newly seen listing that no longer qualifies for photo
             # review (e.g. explicitly black) supersedes its older snapshot.
@@ -355,8 +363,10 @@ def run(config_path: Path, *, color_review: list[dict] | None = None,
             target_alert = False
             if target_hit:
                 # This is a user budget signal, NOT a claimed market discount.
-                target_version = json.dumps([item['price_eur'], item['shipping_eur'],
-                                             item['personal_price_target_eur']])
+                target_parts = [item['price_eur'], item['shipping_eur'], item['personal_price_target_eur']]
+                if catalog:
+                    target_parts.append(item['catalog_model'])
+                target_version = json.dumps(target_parts)
                 previous_target = db.execute(
                     'SELECT price_version FROM radar_target_alerted WHERE id=?', (uid,)
                 ).fetchone()
@@ -400,14 +410,17 @@ def run(config_path: Path, *, color_review: list[dict] | None = None,
             if public_mode and public_search is not None:
                 result['public_search'] = public_search
         elif product:
+            pending = [e for e in events if config.get('notify', False) and
+                       (not targets or e['classification'] == 'auffällig günstig' or
+                        e.get('personal_price_met'))]
+            if catalog:
+                pending.sort(key=catalog_order)
             result.update(reference_type='public_' + product_mode + '_asking_prices',
                           candidate_events=len(events), known_candidates=known_candidates,
                           known_candidate_count=len(known_candidates), public_search=public_search,
                           personal_price_targets=len(targets),
                           personal_price_hits=sum(bool(event.get('personal_price_met')) for event in events),
-                          detail_pending=[e for e in events if config.get('notify', False) and
-                                          (not targets or e['classification'] == 'auffällig günstig' or
-                                           e.get('personal_price_met'))],
+                          detail_pending=pending,
                           detail_checked=None, verified_detail_events=0)
         db.execute('INSERT INTO radar_runs(payload) VALUES (?)',
                    (json.dumps(result, ensure_ascii=False),))

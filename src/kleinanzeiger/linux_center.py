@@ -539,7 +539,8 @@ Bei Start prüft die Kontrollzentrale im Hintergrund auf offizielle neue Version
 Unter Updates lassen sich verfügbare Versionshinweise im Browser öffnen.
 Die Installation erfolgt nicht automatisch. Bei Netzfehlern bleibt der Betrieb erhalten.
 """
-CHANGES = """Kleinanzeiger 1.9.2 · KDE-Kontrollzentrale
+CHANGES = """Kleinanzeiger 1.9.3 · KDE-Kontrollzentrale
+Ein freies Produktprofil kann einen Modellkatalog mit Preiszielen und Suchrotation nutzen.
 Produktalarme erst nach Einzelanzeigenprüfung in einem späteren Abruffenster.
 Reservierte, gelöschte und unklare Angebote lösen keinen Produktalarm aus.
 Behoben: Explizite Nulltreffer öffentlicher Produktsuchen werden als erfolgreiche leere Suchläufe erfasst.
