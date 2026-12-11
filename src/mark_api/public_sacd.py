@@ -369,7 +369,8 @@ def _attempt_time() -> int:
     return int(datetime.now(timezone.utc).timestamp())
 
 
-def _enforce_fetch_interval(lock_fd: int, *, query_count: int = len(SEARCH_URLS)) -> int:
+def _enforce_fetch_interval(lock_fd: int, *, query_count: int = len(SEARCH_URLS),
+                            product: bool = False, advance: bool = True) -> int:
     """Persist time and query rotation before the single network request.
 
     The old one-line timestamp format remains readable during upgrades.
@@ -388,7 +389,7 @@ def _enforce_fetch_interval(lock_fd: int, *, query_count: int = len(SEARCH_URLS)
             last = int(fields[0])
             if len(fields) == 2:
                 previous_slot = int(fields[1])
-            if previous_slot < -1 or previous_slot >= query_count:
+            if previous_slot < -1 or previous_slot >= (6 if product else query_count):
                 raise ValueError("invalid query slot")
         except (UnicodeError, ValueError) as exc:
             raise DealInputError("Ungültiger letzter Abrufzeitpunkt") from exc
@@ -397,7 +398,14 @@ def _enforce_fetch_interval(lock_fd: int, *, query_count: int = len(SEARCH_URLS)
         if now < last + MIN_FETCH_INTERVAL_SECONDS:
             raise PublicFetchDeferred("Öffentliche Suche höchstens alle 30 Minuten erlaubt")
     slot = (previous_slot + 1) % query_count
-    payload = f"{now} {slot}\n".encode("ascii")
+    # Detail checks consume budget, not a search turn. Legacy single-query
+    # product profiles must not reset a consolidated catalog's cursor.
+    if product and (not advance or query_count == 1):
+        slot = max(0, previous_slot) % query_count
+        persisted_slot = max(0, previous_slot)
+    else:
+        persisted_slot = slot
+    payload = f"{now} {persisted_slot}\n".encode("ascii")
     os.lseek(lock_fd, 0, os.SEEK_SET)
     if os.write(lock_fd, payload) != len(payload):
         raise OSError("Abrufzeitpunkt nicht vollständig geschrieben")
@@ -416,15 +424,18 @@ def run_public(profile: Path, *, fetcher=None) -> dict:
         raise DealInputError("Nur eingerichtete öffentliche Suchprofile sind erlaubt")
     # An invalid price-target file must never consume the fetch slot or
     # overwrite a successful previous public snapshot.
-    targets = manager.price_targets(profile)
-    urls = (config["search_url"],) if product else SEARCH_URLS
+    policy = manager.price_policy(profile)
+    targets = policy['targets']
+    queries = policy.get('queries', [config["model"]]) if product else None
+    urls = tuple(search_url(q) for q in queries) if product else SEARCH_URLS
     with _single_public_run(profile, product=product) as lock_fd:
         pending = None
         if product:
             from .public_product_detail import pending_detail, fetch_detail, complete_detail
             pending = pending_detail(profile, config, targets)
-        slot = _enforce_fetch_interval(lock_fd, query_count=len(urls))
-        query = config["model"] if product else None
+        slot = _enforce_fetch_interval(lock_fd, query_count=len(urls),
+                                       product=product, advance=pending is None)
+        query = queries[slot] if product else None
         if product:
             if pending is not None:
                 url = pending[2][0]["url"]
@@ -440,6 +451,11 @@ def run_public(profile: Path, *, fetcher=None) -> dict:
             fetch_html(urls[slot], product_query=query) if product else fetch_html(urls[slot]))
         rows, stats = parse_search_html(page, review_missing_color=not product,
                                         product_query=query, exact_model=config.get("public_match") == "model")
+        if product and policy['version'] == 2:
+            from .bargain_hunter import catalog_match
+            before = len(rows)
+            rows = [r for r in rows if catalog_match(r['title'], targets)]
+            stats.update(catalog_matches=len(rows), catalog_rejected=before-len(rows))
         color_review = stats.pop('color_review', [])
         # Private per-fetch IDs; do not persist unrelated rejected listings.
         seen_ids = set(stats.pop('_seen_ids', ()))

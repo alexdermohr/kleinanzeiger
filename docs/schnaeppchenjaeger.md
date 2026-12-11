@@ -21,6 +21,21 @@ Der erste erfolgreiche Abruf zeigt die aktuelle Ergebnisliste ohne Benachrichtig
 
 Ab 1.9.2 sind Suchkarten zunächst unverifizierte Beobachtungen. Ein alarmwürdiges Ereignis wird vor der Desktopmeldung in einem späteren, regulären gemeinsamen Abruffenster anhand der Original-Einzelanzeige geprüft. Eindeutige Statusflags, derselbe Titel, dieselbe Inserats-ID und unveränderter Festpreis sind erforderlich. Fehlende, reservierte, gelöschte, widersprüchliche oder veraltete Anzeigen lösen keinen Alarm aus. Der Prüfstatus und Prüfzeitpunkt stehen im lokalen Bericht und in der bestehenden Historie. Ausstehende Prüfungen verfallen nach sechs Stunden; dadurch und durch das gemeinsame Abrufbudget sind nicht alle Kandidaten sofort prüfbar. Die Verfügbarkeit bleibt eine Momentaufnahme; Zustand, Funktion, Versand und Kaufabschluss sind gesondert zu prüfen.
 
+Für ein vorhandenes freies Produktprofil kann statt einer gemeinsamen Obergrenze
+ein Modellkatalog gesetzt werden: `kleinanzeiger-radar set-public-catalog PROFIL DATEI`.
+Die JSON-Datei enthält `{"version":2,"queries":["Blu-ray Laufwerk","Blu-ray Brenner","BD-ROM"],"targets":{"model:A:BC-12D2HT":"70.00","model:B:WH16NS40":"80.00","model:C:IHOS104":"30.00"}}`.
+Bis zu sechs eindeutige Suchbegriffe und 50 konkrete Modellnummern sind möglich.
+Nur eindeutig zugeordnete Modelle kommen in die aktuelle Kandidatenliste; mehrdeutige
+Anzeigen werden verworfen. Priorität A vor B vor C, danach Preis und ID, bestimmt
+die Reihenfolge der Detailprüfung. Suchbegriffe rotieren im bereits vorhandenen
+gemeinsamen 30-Minuten-Abrufbudget; Detailprüfungen verbrauchen einen Abruf, ohne
+den Suchcursor weiterzuschalten. Unbekannte Modelle und nicht verifizierte
+Anzeigen lösen keine Kaufmeldung aus. Die Preisziele sind reine Angebotspreise;
+Versand, Zustand, Mechanik und Eignung bleiben separat zu prüfen. Bestehende
+Profilidentitäten und Historien werden nicht geändert. Ein Katalogprofil sollte
+die konkurrierenden exakten Produktprofile ersetzen, nicht parallel ergänzen;
+SACD bleibt getrennt.
+
 Die bisherigen HTML-/JSON-Berichte und Systemd-Benutzertimer bleiben die Bedien- und Betriebswege. Alle allgemeinen Produktprofile teilen sich einen Abruf je 30 Minuten, auch manuelle Abrufe; bei mehreren aktiven Profilen können Timerläufe daher übersprungen werden, ohne dass eine bestimmte Abruffrequenz pro Profil zugesichert ist. SACD behält seinen bisherigen eigenen 30-Minuten-Rhythmus. Kein Konto, keine Nachrichten, keine Käufe, keine Umgehung von HTTP-Sperren. Eine Seite ohne eindeutig erkannte Inseratskarten ist nur dann ein erfolgreicher Nulltreffer, wenn der öffentliche Produktsuchbereich ausdrücklich keine Ergebnisse meldet. Bei unklaren, gesperrten oder widersprüchlichen Seiten bleibt der letzte gute Bericht erhalten. Für SACD gelten weiterhin die bisherigen Erkennungsregeln. Der Bericht enthält nur die letzte tatsächlich beobachtete Ergebnisseite, keine vollständige Marktübersicht oder Garantie der heutigen Verfügbarkeit.
 
 

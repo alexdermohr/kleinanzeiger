@@ -189,7 +189,8 @@ class RadarWatch:
             return value
         return self._price_target_key(value)
 
-    def price_targets(self, profile: Path) -> dict[str, str]:
+    def price_policy(self, profile: Path) -> dict:
+        """Read the existing price file; v2 opts a free query into one model catalog."""
         from .silver_sacd import CATEGORY
         config = self.load(profile)
         if config.get('input_type') != 'public' or not (
@@ -197,7 +198,7 @@ class RadarWatch:
             raise ValueError('Persönliche Preisziele nur für direkte öffentliche Suchprofile.')
         path = profile.parent / 'preisziele.json'
         if not path.exists() and not path.is_symlink():
-            return {}
+            return {'version': 1, 'targets': {}}
         safe(path)
         if path.stat().st_size > 8192:
             raise ValueError('Preisziel-Datei zu groß.')
@@ -205,6 +206,8 @@ class RadarWatch:
             payload = json.loads(path.read_text(encoding='utf-8'))
         except (ValueError, UnicodeError) as exc:
             raise ValueError('Preisziele sind kein gültiges UTF-8-JSON.') from exc
+        if isinstance(payload, dict) and payload.get('version') == 2:
+            return self._validate_public_catalog(config, payload)
         if (not isinstance(payload, dict) or set(payload) != {'version', 'targets'}
                 or payload['version'] != 1 or not isinstance(payload['targets'], dict)
                 or len(payload['targets']) > 50):
@@ -216,7 +219,43 @@ class RadarWatch:
             if value != canonical:
                 raise ValueError('Preisziel-Datei muss kanonische EUR-Werte enthalten.')
             verified[key] = canonical
-        return verified
+        return {'version': 1, 'targets': verified}
+
+    def price_targets(self, profile: Path) -> dict[str, str]:
+        return self.price_policy(profile)['targets']
+
+    def _validate_public_catalog(self, config: dict, payload: dict) -> dict:
+        from .bargain_hunter import catalog_model_code, search_url
+        if (config.get('public_match') != 'query' or set(payload) != {'version', 'queries', 'targets'}
+                or type(payload['version']) is not int or payload['version'] != 2
+                or not isinstance(payload['queries'], list) or not 1 <= len(payload['queries']) <= 6
+                or not isinstance(payload['targets'], dict) or not 1 <= len(payload['targets']) <= 50):
+            raise ValueError('Modellkatalog benötigt freies Produktprofil, 1–6 Suchbegriffe und 1–50 Modelle.')
+        queries = payload['queries']
+        if any(not isinstance(q, str) or len(q) > 160 or self.model(q) != q for q in queries):
+            raise ValueError('Ungültiger Suchbegriff im Modellkatalog.')
+        if len({search_url(q).casefold() for q in queries}) != len(queries):
+            raise ValueError('Doppelte Suchbegriffe im Modellkatalog.')
+        codes = set()
+        targets = {}
+        for key, value in payload['targets'].items():
+            code = catalog_model_code(key)
+            if code in codes:
+                raise ValueError('Doppelte Modellnummer im Katalog.')
+            codes.add(code)
+            canonical = self._price_target_value(value)
+            if value != canonical:
+                raise ValueError('Preisziel-Datei muss kanonische EUR-Werte enthalten.')
+            targets[key] = canonical
+        return {'version': 2, 'queries': queries, 'targets': dict(sorted(targets.items()))}
+
+    def set_public_catalog(self, profile: Path, payload: dict) -> dict:
+        config = self.load(profile)
+        if not isinstance(payload, dict):
+            raise ValueError('Modellkatalog muss ein Objekt sein.')
+        policy = self._validate_public_catalog(config, payload)
+        self._write_price_policy(profile, policy)
+        return policy
 
     def set_price_target(self, profile: Path, model_key: str, maximum_eur: str | None) -> dict[str, str]:
         from .silver_sacd import CATEGORY
@@ -224,14 +263,26 @@ class RadarWatch:
         if config.get('input_type') != 'public' or not (
                 config.get('category') == CATEGORY or config.get('public_match') in ('query', 'model')):
             raise ValueError('Persönliche Preisziele nur für direkte öffentliche Suchprofile.')
-        key = self._target_key(config, model_key)
-        targets = self.price_targets(profile)
+        policy = self.price_policy(profile)
+        targets = policy['targets']
+        if policy['version'] == 2:
+            if model_key not in targets:
+                raise ValueError('Modellkatalog: vorhandenes Modell wählen oder vollständigen Katalog setzen.')
+            key = model_key
+        else:
+            key = self._target_key(config, model_key)
         if maximum_eur is None:
             targets.pop(key, None)
         else:
             targets[key] = self._price_target_value(maximum_eur)
         if len(targets) > 50:
             raise ValueError('Höchstens 50 persönliche Modellpreisziele.')
+        if policy['version'] == 2:
+            policy = self._validate_public_catalog(config, policy)
+        self._write_price_policy(profile, policy)
+        return targets
+
+    def _write_price_policy(self, profile: Path, policy: dict) -> None:
         directory = profile.parent
         private_dir(directory)
         target = directory / 'preisziele.json'
@@ -240,7 +291,7 @@ class RadarWatch:
         fd, temp = tempfile.mkstemp(prefix='.price-target-', dir=directory)
         try:
             with os.fdopen(fd, 'w', encoding='utf-8') as output:
-                json.dump({'version': 1, 'targets': dict(sorted(targets.items()))},
+                json.dump(dict(policy, targets=dict(sorted(policy['targets'].items()))),
                           output, ensure_ascii=False, indent=2)
                 output.write(chr(10))
                 output.flush()
@@ -254,12 +305,15 @@ class RadarWatch:
         finally:
             if os.path.exists(temp):
                 os.unlink(temp)
-        return targets
 
     def price_target_models(self, profile: Path) -> dict[str, str]:
         from .silver_sacd import CATEGORY
         config = self.load(profile)
         if config.get('input_type') == 'public' and config.get('public_match') in ('query', 'model'):
+            policy = self.price_policy(profile)
+            if policy['version'] == 2:
+                return {k: k.split(':', 2)[2] + ' · Priorität ' + k.split(':', 2)[1]
+                        for k in policy['targets']}
             return {'profile:MAX': config['model'] + ' · persönlicher Angebotspreis'}
         if config.get('category') != CATEGORY or config.get('input_type') != 'public':
             raise ValueError('Preisziel-Modelle benötigen ein öffentliches SACD-Profil.')
@@ -579,6 +633,9 @@ def main(argv=None) -> int:
     value = target.add_mutually_exclusive_group(required=True)
     value.add_argument('--maximum-eur')
     value.add_argument('--clear', action='store_true')
+    catalog = commands.add_parser('set-public-catalog', help='Modellkatalog und Suchrotation in Preiszieldatei setzen')
+    catalog.add_argument('profile', type=Path)
+    catalog.add_argument('source', type=Path)
     commands.add_parser('run-public').add_argument('profile', type=Path)
     delivery = commands.add_parser('deliver')
     delivery.add_argument('profile', type=Path)
@@ -604,6 +661,13 @@ def main(argv=None) -> int:
                 raise ValueError('Dieser Befehl benötigt ein öffentliches Produktprofil.')
             print(json.dumps(manager.set_price_target(args.profile.absolute(), 'profile:MAX',
                                                      args.maximum_eur), ensure_ascii=False))
+        elif args.action == 'set-public-catalog':
+            source = args.source.absolute()
+            safe(source)
+            if source.stat().st_size > 8192:
+                raise ValueError('Modellkatalog zu groß.')
+            print(json.dumps(manager.set_public_catalog(args.profile.absolute(),
+                  json.loads(source.read_text(encoding='utf-8'))), ensure_ascii=False))
         elif args.action == 'run-public':
             from .public_sacd import run_public
             from .public_sacd import PublicFetchDeferred

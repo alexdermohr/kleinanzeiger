@@ -3,6 +3,12 @@
 Hier steht, was sich für Nutzerinnen und Nutzer mit jeder veröffentlichten Version ändert.
 Die wichtigsten Änderungen erscheinen bei einem verfügbaren Update direkt im Kontrollfenster.
 
+## [1.9.3] - 2026-12-11
+
+### Neu
+
+- Vorhandene freie öffentliche Produktprofile können einen Modellkatalog mit individuellen Angebotspreisgrenzen, Prioritäten A–C und bis zu sechs rotierenden Suchbegriffen nutzen. Ein Modellkatalog benötigt keinen zusätzlichen Timer je Modell. Unklare Modellzuordnungen und Zubehör werden nicht als Zieltreffer gemeldet. Die bestehende Detailprüfung, SQLite-Historie, gemeinsame Abrufgrenze und separate SACD-Suche bleiben erhalten. Detailprüfungen verbrauchen einen Abrufslot, ohne die Suchrotation weiterzuschalten. Alte Preiszieldateien und Profilidentitäten bleiben kompatibel.
+
 ## [1.9.2] - 2026-12-11
 
 ### Behoben

@@ -42,6 +42,96 @@ class PublicProductTests(unittest.TestCase):
                           for state, label in (('reserved', 'Reserviert'), ('deleted', 'Gelöscht')))
                 + title + '</h1><h2 id="viewad-price">' + price + '</h2></body></html>')
 
+    def test_catalog_policy_rotation_priority_and_detail_budget(self):
+        from mark_api.bargain_hunter import catalog_match
+        policy = {"version": 2, "queries": ["Blu-ray Laufwerk", "Blu-ray Brenner", "BD-ROM"],
+                  "targets": {"model:A:BW-16D1HT": "80.00", "model:A:BW-16D1HT PRO": "85.00",
+                              "model:B:WH16NS40": "70.00", "model:C:IHOS104": "30.00"}}
+        original = self.profile.read_bytes()
+        self.assertEqual(self.manager.set_public_catalog(self.profile, policy), policy)
+        self.assertEqual(self.manager.price_policy(self.profile), policy)
+        self.assertEqual(self.profile.read_bytes(), original)
+        self.assertEqual(len(self.manager.price_target_models(self.profile)), 4)
+        self.assertEqual(catalog_match('ASUS BW-16D1HT PRO Laufwerk', policy['targets']),
+                         'model:A:BW-16D1HT PRO')
+        self.assertIsNone(catalog_match('BW-16D1HT und WH16NS40', policy['targets']))
+        self.assertIsNone(catalog_match('iHOS1040', policy['targets']))
+        self.assertIsNone(catalog_match('Ersatzlaser für iHOS104', policy['targets']))
+        calls = []
+        def fetch(expected, body):
+            def callback(url):
+                self.assertEqual(url, expected)
+                calls.append(url)
+                return body
+            return callback
+        with patch('mark_api.bargain_radar.shutil.which', return_value='/mock/notify-send'), \
+             patch('mark_api.bargain_radar.subprocess.run') as notifier:
+            baseline = run_public(self.profile, fetcher=fetch(search_url('Blu-ray Laufwerk'),
+                                       self.empty_page(query='blu ray laufwerk')))
+            self.assertEqual(baseline['candidate_events'], 0)
+            rows = page(card('1234567', 'Lite-On iHOS104', '25 €'),
+                        card('1234568', 'LG WH16NS40 Blu-ray', '60 €'),
+                        card('1234569', 'ASUS BW-16D1HT PRO', '85 €'),
+                        card('1234570', 'ASUS BW-16D1HT', '81 €'),
+                        card('1234571', 'Unbekanntes Blu-ray Laufwerk', '20 €'),
+                        card('1234572', 'Ersatzlaser für iHOS104', '5 €'))
+            arrived = run_public(self.profile, fetcher=fetch(search_url('Blu-ray Brenner'), rows))
+            self.assertEqual(arrived['public_search']['catalog_matches'], 4)
+            self.assertEqual(arrived['known_candidate_count'], 4)
+            self.assertEqual([x['id'] for x in arrived['detail_pending']], ['1234569','1234568','1234567'])
+            self.assertFalse(any(x['personal_price_met'] for x in arrived['known_candidates'] if x['id']=='1234570'))
+            notifier.assert_not_called()
+            for uid, title, price in (('1234569','ASUS BW-16D1HT PRO','85 €'),
+                                      ('1234568','LG WH16NS40 Blu-ray','60 €'),
+                                      ('1234567','Lite-On iHOS104','25 €')):
+                expected = next(x['url'] for x in arrived['detail_pending'] if x['id']==uid)
+                detail = run_public(self.profile, fetcher=fetch(expected,self.detail(title,price)))
+                self.assertEqual(detail['detail_checked']['status'],'available')
+                self.assertEqual(detail['verified_detail_events'],1)
+            self.assertEqual(notifier.call_count,3)
+            # A manual legacy product scan shares the budget but must not reset
+            # or advance the catalog search cursor.
+            legacy = self.manager.create_public('Other device')
+            run_public(legacy,fetcher=fetch(search_url('Other device'),self.empty_page(query='other device')))
+            after = run_public(self.profile,fetcher=fetch(search_url('BD-ROM'),self.empty_page(query='bd rom')))
+            self.assertEqual(after['public_search']['query_index'],3)
+            self.assertEqual(len(calls),7)
+            self.assertEqual(notifier.call_count,3)
+            self.assertEqual(self.profile.read_bytes(),original)
+
+    def test_catalog_policy_validation_and_recheck_current_limits(self):
+        policy = {"version":2,"queries":["Blu-ray Laufwerk"],
+                  "targets":{"model:A:BC-12D2HT":"70.00","model:C:IHOS104":"30.00"}}
+        self.manager.set_public_catalog(self.profile,policy)
+        before=(self.profile.parent/'preisziele.json').read_bytes()
+        for bad in (dict(policy,queries=['Blu-ray Laufwerk','Blu-ray Laufwerk']),
+                    dict(policy,targets={'profile:MAX':'70.00'}),
+                    dict(policy,targets={'model:A:BC-12D2HT':'70.00','model:C:BC12D2HT':'60.00'}),
+                    dict(policy,targets={'model:A:HP':'70.00'})):
+            with self.assertRaises(ValueError):
+                self.manager.set_public_catalog(self.profile,bad)
+            self.assertEqual((self.profile.parent/'preisziele.json').read_bytes(),before)
+        exact=self.manager.create_public('ASUS BC-12D2HT',exact_model=True)
+        with self.assertRaises(ValueError):
+            self.manager.set_public_catalog(exact,policy)
+        with self.assertRaises(ValueError):
+            self.manager.set_price_target(self.profile,'profile:MAX','50')
+        run_public(self.profile,fetcher=lambda _:self.empty_page(query='blu ray laufwerk'))
+        arriving=page(card('1234567','ASUS BC-12D2HT','65 €'),card('1234568','Lite-On iHOS104','25 €'))
+        queued=run_public(self.profile,fetcher=lambda _:arriving)
+        self.assertEqual(len(queued['detail_pending']),2)
+        self.manager.set_price_target(self.profile,'model:A:BC-12D2HT','60')
+        self.assertEqual(self.manager.price_policy(self.profile)['version'],2)
+        with patch('mark_api.bargain_radar.shutil.which', return_value='/mock/notify-send'), \
+             patch('mark_api.bargain_radar.subprocess.run') as notifier:
+            def check(url):
+                self.assertEqual(url,queued['detail_pending'][1]['url'])
+                return self.detail('Lite-On iHOS104','25 €','reserved')
+            checked=run_public(self.profile,fetcher=check)
+            self.assertEqual(checked['detail_checked']['status'],'reserved')
+            self.assertEqual(checked['detail_pending'],[])
+            notifier.assert_not_called()
+
     def test_profile_identity_url_timer_and_targets(self):
         self.assertEqual(self.manager.create_public(' Blu-ray Laufwerk '), self.profile)
         exact = self.manager.create_public('Blu-ray Laufwerk', exact_model=True)

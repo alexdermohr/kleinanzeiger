@@ -308,6 +308,46 @@ def matches_model(title: str, exact_model: str) -> bool:
     return True
 
 
+_CATALOG_KEY = re.compile(r'model:([ABC]):([A-Z0-9][A-Z0-9 _-]{0,38}[A-Z0-9])\Z')
+
+
+def catalog_model_code(key: str) -> str:
+    """An explicit model identifier, not a brand or arbitrary search expression."""
+    match = _CATALOG_KEY.fullmatch(key) if isinstance(key, str) else None
+    if not match:
+        raise DealInputError('Modellpreisziel benötigt model:A|B|C:MODELLNUMMER.')
+    code = re.sub(r'[ _-]+', '', match[2])
+    if len(code) < 3 or not re.search(r'[A-Z]', code) or not re.search(r'[0-9]', code):
+        raise DealInputError('Eindeutige Modellnummer erforderlich.')
+    return code
+
+
+def catalog_match(title: str, targets: dict[str, str]) -> str | None:
+    """Prefer a longer overlapping model suffix; reject unrelated multiple models."""
+    if (_DAMAGED.search(title) or _accessory_only(title)
+            or re.search(r'^\s*(?:suche|gesuch)\b', title, re.I)
+            or re.search(r'\b(?:ersatzlaser|ersatzplatine|frontblende|laufwerksblende|laserlinse|kabelsatz)\b', title, re.I)):
+        return None
+    hits = []
+    for key in targets:
+        if not key.startswith('model:'):
+            continue
+        catalog_model_code(key)
+        parts = re.split(r'[ _-]+', key.split(':', 2)[2])
+        pattern = r'(?<![A-Z0-9])' + r'[ _-]*'.join(map(re.escape, parts)) + r'(?![A-Z0-9])'
+        hits.extend((key, m.start(), m.end()) for m in re.finditer(pattern, title, re.I | re.ASCII))
+    winners = {key for key, start, end in hits
+               if not any(a <= start and b >= end and (a < start or b > end)
+                          for other, a, b in hits if other != key)}
+    return next(iter(winners)) if len(winners) == 1 else None
+
+
+def catalog_order(item: dict) -> tuple:
+    key = item.get('catalog_model', '')
+    return (key.split(':', 2)[1] if key.startswith('model:') else 'Z',
+            Decimal(item['price_eur']), item['id'])
+
+
 def _peer_median(prices: list[Decimal], excluded: list[int]) -> Decimal:
     """Median of a sorted group without this ID, without copying the group."""
     count = len(prices) - len(excluded)
