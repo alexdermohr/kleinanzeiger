@@ -309,6 +309,8 @@ def run(config_path: Path, *, color_review: list[dict] | None = None,
         if product:
             target = targets.get('profile:MAX')
             for item in evaluated:
+                item['availability'] = 'unverified'
+                item['notes'].append('Nur Suchkarte; Einzelanzeige nicht verifiziert.')
                 item['personal_price_target_eur'] = target
                 item['personal_price_met'] = (target is not None and
                     Decimal(item['price_eur']) <= Decimal(target))
@@ -402,7 +404,11 @@ def run(config_path: Path, *, color_review: list[dict] | None = None,
                           candidate_events=len(events), known_candidates=known_candidates,
                           known_candidate_count=len(known_candidates), public_search=public_search,
                           personal_price_targets=len(targets),
-                          personal_price_hits=sum(bool(event.get('personal_price_met')) for event in events))
+                          personal_price_hits=sum(bool(event.get('personal_price_met')) for event in events),
+                          detail_pending=[e for e in events if config.get('notify', False) and
+                                          (not targets or e['classification'] == 'auffällig günstig' or
+                                           e.get('personal_price_met'))],
+                          detail_checked=None, verified_detail_events=0)
         db.execute('INSERT INTO radar_runs(payload) VALUES (?)',
                    (json.dumps(result, ensure_ascii=False),))
         # Successful run results remain available in the isolated history.
@@ -455,7 +461,7 @@ def run(config_path: Path, *, color_review: list[dict] | None = None,
             summary = (f"<p>Öffentliche Produktsuche: {len(known_candidates)} Festpreisangebote "
                        f"der letzten beobachteten Ergebnisseite; {len(events)} Ereignisse, "
                        f"{result['personal_price_hits']} innerhalb eigener Angebotspreisziele. "
-                       "Keine vollständige Marktübersicht, aktuelle Verfügbarkeit und Produktmerkmale prüfen. "
+                       "Keine vollständige Marktübersicht; Suchkarten sind unverifiziert. Kaufalarme erst nach Einzelanzeigenprüfung in einem späteren Abruffenster. "
                        + ("Die Suchseite meldet ausdrücklich keine Ergebnisse. "
                           if public_search.get("explicit_empty_result") else "")
                        + ("Erster erfolgreicher Abruf: nur Bestandsaufnahme, kein Alarm."
@@ -476,6 +482,10 @@ def run(config_path: Path, *, color_review: list[dict] | None = None,
                     (result['hits'] + result.get('personal_price_hits', 0)
                      if product and targets else result.get('candidate_events', 0)
                      if product else result['hits']))
+    if product:
+        # Search-card events are observations, never verified availability.
+        # The same public request budget is used for a later detail check.
+        notify_count = 0
     if (mail_mode or public_mode) and config.get('notify', False) and notify_count:
         executable = shutil.which('notify-send')
         if executable:

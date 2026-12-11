@@ -14,6 +14,7 @@ from mark_api.bargain_hunter import DealInputError, search_url
 from mark_api.bargain_radar import run as radar_run
 from mark_api.public_sacd import fetch_html, parse_search_html, run_public, PublicFetchDeferred
 from mark_api.radar_watch import RadarWatch
+from mark_api.public_product_detail import parse_detail, fetch_detail
 
 
 class PublicProductTests(unittest.TestCase):
@@ -29,6 +30,17 @@ class PublicProductTests(unittest.TestCase):
         no_notify = patch('mark_api.bargain_radar.shutil.which', return_value=None)
         no_notify.start()
         self.addCleanup(no_notify.stop)
+
+    @staticmethod
+    def detail(title, price, visible=None):
+        # Offline fixture based on documented classic detail-page selectors.
+        # This is not a live-provider acceptance test.
+        return ('<html><body><h1 id="viewad-title">'
+                + ''.join('<span class="pvap-reserved-title'
+                          + ('' if visible == state else ' is-hidden')
+                          + '">' + label + ' •</span>'
+                          for state, label in (('reserved', 'Reserviert'), ('deleted', 'Gelöscht')))
+                + title + '</h1><h2 id="viewad-price">' + price + '</h2></body></html>')
 
     def test_profile_identity_url_timer_and_targets(self):
         self.assertEqual(self.manager.create_public(' Blu-ray Laufwerk '), self.profile)
@@ -91,6 +103,18 @@ class PublicProductTests(unittest.TestCase):
             result = run_public(self.profile, fetcher=lambda _: after)
             self.assertEqual((result['price_changes'], result['personal_price_hits'], result['hits']), (1, 1, 0))
             self.assertEqual(result['offers'][0]['previous_price_eur'], '100.00')
+            notifier.assert_not_called()
+            self.assertEqual(len(result['detail_pending']), 1)
+            self.assertEqual(result['verified_detail_events'], 0)
+            calls = []
+            def detail_fetch(url):
+                calls.append(url)
+                return self.detail('Pioneer Blu-ray Brenner', '75 €')
+            verified = run_public(self.profile, fetcher=detail_fetch)
+            self.assertEqual(calls, [result['detail_pending'][0]['url']])
+            self.assertEqual(verified['detail_checked']['status'], 'available')
+            self.assertEqual(verified['verified_detail_events'], 1)
+            self.assertEqual(verified['detail_pending'], [])
             notifier.assert_called_once()
             again = run_public(self.profile, fetcher=lambda _: after)
             self.assertEqual(again['candidate_events'], 0)
@@ -176,6 +200,9 @@ class PublicProductTests(unittest.TestCase):
             listing = page(card('1234567', 'LG BP55EB40 Blu-ray Brenner', '70 €'))
             arrived = run_public(profile, fetcher=lambda _: listing)
             self.assertEqual((arrived['new'], arrived['personal_price_hits']), (1, 1))
+            notifier.assert_not_called()
+            verified = run_public(profile, fetcher=lambda _: self.detail('LG BP55EB40 Blu-ray Brenner', '70 €'))
+            self.assertEqual(verified['verified_detail_events'], 1)
             notifier.assert_called_once()
             empty_again = run_public(profile, fetcher=lambda _: empty)
             self.assertEqual(empty_again['known_candidates'], [])
@@ -184,6 +211,66 @@ class PublicProductTests(unittest.TestCase):
             self.assertEqual(reappeared['known_candidate_count'], 1)
             self.assertEqual(reappeared['candidate_events'], 0)
             notifier.assert_called_once()
+
+    def test_detail_status_fails_closed(self):
+        event = {'title': 'ASUS BC-12D2HT', 'price_eur': '70.00'}
+        active = self.detail(event['title'], '70 €')
+        self.assertEqual(parse_detail(active, event), 'available')
+        self.assertEqual(parse_detail(self.detail(event['title'], '70 €', 'reserved'), event), 'reserved')
+        self.assertEqual(parse_detail(self.detail(event['title'], '70 €', 'deleted'), event), 'deleted')
+        self.assertEqual(parse_detail(None, event), 'unavailable')
+        self.assertEqual(parse_detail(self.detail(event['title'], '90 €'), event), 'changed')
+        self.assertEqual(parse_detail(self.detail('anderes Modell', '70 €'), event), 'changed')
+        for invalid in (
+            '<html>Anzeige gelöscht</html>',
+            '<h1 id="viewad-title">ASUS BC-12D2HT</h1><h2 id="viewad-price">70 €</h2>',
+            active.replace('is-hidden', 'hidden'),
+            active.replace('<h1 ', '<h1 hidden '),
+            active.replace('</h1>', ''),
+            active.replace('70 €', '70 € VB'),
+            active.replace('Gelöscht', 'Reserviert'),
+        ):
+            with self.subTest(page=invalid):
+                self.assertEqual(parse_detail(invalid, event), 'unknown')
+        with self.assertRaises(DealInputError):
+            fetch_detail('https://evil.example/s-anzeige/a/1234567')
+
+    def test_reserved_detail_never_notifies_and_preserves_search_snapshot(self):
+        self.manager.set_price_target(self.profile, 'profile:MAX', '80')
+        empty = self.empty_page(query='blu ray laufwerk')
+        with patch('mark_api.bargain_radar.shutil.which', return_value='/mock/notify-send'), \
+             patch('mark_api.bargain_radar.subprocess.run') as notifier:
+            run_public(self.profile, fetcher=lambda _: empty)
+            listing = page(card('1234567', 'ASUS BC-12D2HT', '70 €'))
+            arrived = run_public(self.profile, fetcher=lambda _: listing)
+            self.assertEqual(len(arrived['detail_pending']), 1)
+            snapshot = (self.profile.parent / 'angebote.json').read_bytes()
+            notifier.assert_not_called()
+            checked = run_public(self.profile, fetcher=lambda _: self.detail('ASUS BC-12D2HT', '70 €', 'reserved'))
+            self.assertEqual(checked['detail_checked']['status'], 'reserved')
+            self.assertEqual(checked['verified_detail_events'], 0)
+            self.assertEqual(checked['known_candidates'], [])
+            self.assertEqual(checked['detail_pending'], [])
+            self.assertEqual(snapshot, (self.profile.parent / 'angebote.json').read_bytes())
+            notifier.assert_not_called()
+
+    def test_detail_http_failure_is_unknown_not_unavailable_and_not_retried(self):
+        empty = self.empty_page(query='blu ray laufwerk')
+        with patch('mark_api.bargain_radar.shutil.which', return_value='/mock/notify-send'), \
+             patch('mark_api.bargain_radar.subprocess.run') as notifier:
+            run_public(self.profile, fetcher=lambda _: empty)
+            listing = page(card('1234567', 'ASUS BC-12D2HT', '70 €'))
+            run_public(self.profile, fetcher=lambda _: listing)
+            snapshot = (self.profile.parent / 'angebote.json').read_bytes()
+            with self.assertRaisesRegex(DealInputError, 'HTTP 403'):
+                run_public(self.profile, fetcher=lambda _: (_ for _ in ()).throw(DealInputError('HTTP 403')))
+            checked = json.loads((self.profile.parent / 'bericht.json').read_text())
+            self.assertEqual(checked['detail_checked']['status'], 'unknown')
+            self.assertEqual(checked['detail_pending'], [])
+            self.assertEqual(snapshot, (self.profile.parent / 'angebote.json').read_bytes())
+            again = run_public(self.profile, fetcher=lambda _: listing)
+            self.assertEqual(again['candidate_events'], 0)
+            notifier.assert_not_called()
 
     def test_empty_list_requires_explicit_scoped_notice(self):
         rows, stats = parse_search_html(

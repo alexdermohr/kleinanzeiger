@@ -3,6 +3,12 @@
 Hier steht, was sich für Nutzerinnen und Nutzer mit jeder veröffentlichten Version ändert.
 Die wichtigsten Änderungen erscheinen bei einem verfügbaren Update direkt im Kontrollfenster.
 
+## [1.9.2] - 2026-12-11
+
+### Behoben
+
+- Öffentliche Produktalarme beruhen nicht mehr allein auf Suchkarten. Ein relevantes Suchereignis wird im nächsten verfügbaren gemeinsamen Abruffenster anhand der Einzelanzeige geprüft. Nur eindeutig aktive Anzeigen mit unverändertem Titel und Festpreis lösen einen Alarm aus; reservierte, gelöschte, nicht erreichbare und unklare Anzeigen werden nicht gemeldet. Such- und Detailabruf teilen unverändert einen Abruf je 30 Minuten. Die vorhandene SQLite-Historie enthält Beobachtung und Prüfstatus; SACD bleibt unverändert.
+
 ## [1.9.1] - 2026-12-09
 
 ### Behoben

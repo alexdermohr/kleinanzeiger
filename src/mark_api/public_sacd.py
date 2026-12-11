@@ -416,11 +416,26 @@ def run_public(profile: Path, *, fetcher=None) -> dict:
         raise DealInputError("Nur eingerichtete öffentliche Suchprofile sind erlaubt")
     # An invalid price-target file must never consume the fetch slot or
     # overwrite a successful previous public snapshot.
-    manager.price_targets(profile)
+    targets = manager.price_targets(profile)
     urls = (config["search_url"],) if product else SEARCH_URLS
     with _single_public_run(profile, product=product) as lock_fd:
+        pending = None
+        if product:
+            from .public_product_detail import pending_detail, fetch_detail, complete_detail
+            pending = pending_detail(profile, config, targets)
         slot = _enforce_fetch_interval(lock_fd, query_count=len(urls))
         query = config["model"] if product else None
+        if product:
+            if pending is not None:
+                url = pending[2][0]["url"]
+                try:
+                    detail = fetcher(url) if fetcher is not None else fetch_detail(url)
+                except DealInputError as exc:
+                    # No repeated request for the failed detail. Preserve the search
+                    # snapshot and record the uncertain check before reporting failure.
+                    complete_detail(profile, pending, None, fetch_error=str(exc))
+                    raise
+                return complete_detail(profile, pending, detail)
         page = fetcher(urls[slot]) if fetcher is not None else (
             fetch_html(urls[slot], product_query=query) if product else fetch_html(urls[slot]))
         rows, stats = parse_search_html(page, review_missing_color=not product,
@@ -455,8 +470,13 @@ def main(argv=None) -> int:
     except (ValueError, OSError) as exc:
         print(f"Öffentliche Suche: {exc}", file=sys.stderr)
         return 2
-    print(json.dumps({k: result[k] for k in ("new", "price_changes", "candidate_events",
-                                             "known_candidate_count", "public_search")}, ensure_ascii=False))
+    output = {k: result[k] for k in ("new", "price_changes", "candidate_events",
+                                       "known_candidate_count", "public_search")}
+    if 'verified_detail_events' in result:
+        output.update(verified_detail_events=result['verified_detail_events'],
+                      detail_pending_count=len(result['detail_pending']),
+                      detail_checked=result['detail_checked'])
+    print(json.dumps(output, ensure_ascii=False))
     return 0
 
 
