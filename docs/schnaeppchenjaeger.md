@@ -24,7 +24,7 @@ Ab 1.9.2 sind Suchkarten zunächst unverifizierte Beobachtungen. Ein alarmwürdi
 Für ein vorhandenes freies Produktprofil kann statt einer gemeinsamen Obergrenze
 ein Modellkatalog gesetzt werden: `kleinanzeiger-radar set-public-catalog PROFIL DATEI`.
 Die JSON-Datei enthält `{"version":2,"queries":["Blu-ray Laufwerk","Blu-ray Brenner","BD-ROM"],"targets":{"model:A:BC-12D2HT":"70.00","model:B:WH16NS40":"80.00","model:C:IHOS104":"30.00"}}`.
-Bis zu sechs eindeutige Suchbegriffe und 50 konkrete Modellnummern sind möglich.
+Bis zu sechs eindeutige Suchbegriffe und 128 konkrete Modellnummern sind möglich; die Preiszieldatei bleibt auf 8 KiB begrenzt.
 Nur eindeutig zugeordnete Modelle kommen in die aktuelle Kandidatenliste; mehrdeutige
 Anzeigen werden verworfen. Priorität A vor B vor C, danach Preis und ID, bestimmt
 die Reihenfolge der Detailprüfung. Suchbegriffe rotieren im bereits vorhandenen
