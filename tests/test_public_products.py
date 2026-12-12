@@ -132,6 +132,45 @@ class PublicProductTests(unittest.TestCase):
             self.assertEqual(checked['detail_pending'],[])
             notifier.assert_not_called()
 
+    def test_large_catalog_roundtrip_and_existing_price_update(self):
+        from mark_api.radar_watch import MAX_PUBLIC_CATALOG_MODELS
+        from mark_api.bargain_hunter import catalog_match
+        targets = {f'model:B:TEST-{i:03d}': '20.00'
+                   for i in range(MAX_PUBLIC_CATALOG_MODELS - 1)}
+        targets['model:A:BDR-212UBK'] = '100.00'
+        policy = {'version': 2, 'queries': ['Blu-ray Laufwerk', 'BD-ROM'],
+                  'targets': targets}
+        original = self.profile.read_bytes()
+        self.assertEqual(self.manager.set_public_catalog(self.profile, policy), policy)
+        self.assertEqual(self.manager.price_policy(self.profile), policy)
+        self.assertEqual(len(self.manager.price_target_models(self.profile)), 128)
+        self.assertEqual(catalog_match('Pioneer BDR-212UBK', targets),
+                         'model:A:BDR-212UBK')
+        self.manager.set_price_target(self.profile, 'model:A:BDR-212UBK', '90')
+        self.assertEqual(self.manager.price_targets(self.profile)['model:A:BDR-212UBK'], '90.00')
+        self.assertEqual(len(self.manager.price_targets(self.profile)), 128)
+        target_file = self.profile.parent / 'preisziele.json'
+        before = target_file.read_bytes()
+        oversized = dict(policy, targets=dict(targets, **{'model:C:TEST-999': '20.00'}))
+        with self.assertRaises(ValueError):
+            self.manager.set_public_catalog(self.profile, oversized)
+        self.assertEqual(target_file.read_bytes(), before)
+        self.assertEqual(self.profile.read_bytes(), original)
+
+    def test_large_catalog_rejects_unreadable_serialization(self):
+        policy = {'version': 2, 'queries': ['Blu-ray Laufwerk'],
+                  'targets': {'model:A:BDR-212UBK': '100.00'}}
+        self.manager.set_public_catalog(self.profile, policy)
+        target_file = self.profile.parent / 'preisziele.json'
+        before = target_file.read_bytes()
+        targets = {f'model:B:{"X" * 36}{i:03d}': '20.00' for i in range(128)}
+        queries = ['光' * 159 + str(i) for i in range(6)]
+        with self.assertRaisesRegex(ValueError, 'Preisziel-Datei zu groß'):
+            self.manager.set_public_catalog(self.profile,
+                                           dict(policy, queries=queries, targets=targets))
+        self.assertEqual(target_file.read_bytes(), before)
+        self.assertEqual(self.manager.price_policy(self.profile), policy)
+
     def test_profile_identity_url_timer_and_targets(self):
         self.assertEqual(self.manager.create_public(' Blu-ray Laufwerk '), self.profile)
         exact = self.manager.create_public('Blu-ray Laufwerk', exact_model=True)

@@ -51,6 +51,9 @@ def quoted(value: str, *, command=False) -> str:
                          for c in value) + '"'
 
 
+MAX_PUBLIC_CATALOG_MODELS = 128
+
+
 class RadarWatch:
     def __init__(self, data: Path | None = None, units: Path | None = None):
         if hasattr(os, 'geteuid') and os.geteuid() == 0:
@@ -229,8 +232,8 @@ class RadarWatch:
         if (config.get('public_match') != 'query' or set(payload) != {'version', 'queries', 'targets'}
                 or type(payload['version']) is not int or payload['version'] != 2
                 or not isinstance(payload['queries'], list) or not 1 <= len(payload['queries']) <= 6
-                or not isinstance(payload['targets'], dict) or not 1 <= len(payload['targets']) <= 50):
-            raise ValueError('Modellkatalog benötigt freies Produktprofil, 1–6 Suchbegriffe und 1–50 Modelle.')
+                or not isinstance(payload['targets'], dict) or not 1 <= len(payload['targets']) <= MAX_PUBLIC_CATALOG_MODELS):
+            raise ValueError(f'Modellkatalog benötigt freies Produktprofil, 1–6 Suchbegriffe und 1–{MAX_PUBLIC_CATALOG_MODELS} Modelle.')
         queries = payload['queries']
         if any(not isinstance(q, str) or len(q) > 160 or self.model(q) != q for q in queries):
             raise ValueError('Ungültiger Suchbegriff im Modellkatalog.')
@@ -275,10 +278,10 @@ class RadarWatch:
             targets.pop(key, None)
         else:
             targets[key] = self._price_target_value(maximum_eur)
-        if len(targets) > 50:
-            raise ValueError('Höchstens 50 persönliche Modellpreisziele.')
         if policy['version'] == 2:
             policy = self._validate_public_catalog(config, policy)
+        elif len(targets) > 50:
+            raise ValueError('Höchstens 50 persönliche Modellpreisziele.')
         self._write_price_policy(profile, policy)
         return targets
 
@@ -288,12 +291,14 @@ class RadarWatch:
         target = directory / 'preisziele.json'
         if target.exists() or target.is_symlink():
             safe(target)
+        serialized = json.dumps(dict(policy, targets=dict(sorted(policy['targets'].items()))),
+                                ensure_ascii=False, indent=2) + '\n'
+        if len(serialized.encode('utf-8')) > 8192:
+            raise ValueError('Preisziel-Datei zu groß.')
         fd, temp = tempfile.mkstemp(prefix='.price-target-', dir=directory)
         try:
             with os.fdopen(fd, 'w', encoding='utf-8') as output:
-                json.dump(dict(policy, targets=dict(sorted(policy['targets'].items()))),
-                          output, ensure_ascii=False, indent=2)
-                output.write(chr(10))
+                output.write(serialized)
                 output.flush()
                 os.fsync(output.fileno())
             os.replace(temp, target)
