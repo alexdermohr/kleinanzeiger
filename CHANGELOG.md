@@ -3,6 +3,12 @@
 Hier steht, was sich für Nutzerinnen und Nutzer mit jeder veröffentlichten Version ändert.
 Die wichtigsten Änderungen erscheinen bei einem verfügbaren Update direkt im Kontrollfenster.
 
+## [1.9.4] - 2026-12-12
+
+### Behoben
+
+- Öffentliche Produktprofile unterstützen bis zu 128 eindeutige Modellpreisziele statt 50. Zu große Preiszieldateien werden vor dem atomaren Schreiben abgewiesen. Bestehende Profile, Preisziele, Historien, Suchrotation, gemeinsame Abrufgrenze und separate SACD-Suche bleiben kompatibel.
+
 ## [1.9.3] - 2026-12-11
 
 ### Neu
